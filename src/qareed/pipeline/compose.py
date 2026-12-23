@@ -1,0 +1,277 @@
+"""Generate -> verify -> repair.
+
+The model writes a draft; the prosody engine scans every hemistich against the meter; each broken verse
+goes back to the model with the engine's diagnosis, k candidates are sampled, and the engine keeps a
+candidate only if it scans strictly better. Then three checks the engine cannot do alone:
+  * blind re-vocalization: strip the diacritics, have the model vocalize the verse again, and re-scan
+    it. A verse that only scans with the poet's own vowels may have been forced (wrong case endings);
+    it is flagged for review, never rejected, because a correct verse can also fail here.
+  * originality: hemistichs and word 4-grams are looked up in a Bloom filter of the training corpus.
+  * critic (optional): the model scores topic, imagery, coherence, language and originality.
+"""
+from __future__ import annotations
+
+import json
+import re
+import time
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+from ..engine import BY_KEY, LETTER_NAMES, parse_request, scan_poem, split_verse, strip_marks
+from ..engine.request import ALIASES
+from ..engine.scan import PoemScan, describe_errors
+from ..providers.base import Provider, ProviderError, strip_think
+from . import originality, prompts
+
+Event = Callable[[str, dict], None]
+
+
+@dataclass
+class Options:
+    count: int | None = None          # verses; default: the request's count, else 4 locally and 6 with an API
+    rounds: int = 2                   # repair rounds over the broken verses
+    k: int = 3                        # candidates sampled per repair
+    blind: bool = True
+    critic: bool | None = None        # None: on for API models, off for the local model (it is slow on CPU)
+    temperature: float = 0.8
+    style: str = "classic"
+
+
+@dataclass
+class Result:
+    request: str
+    provider: str
+    title: str
+    meter: str
+    meter_ar: str
+    form: str
+    rawi: str | None
+    verses: list[list[str]]
+    scan: dict
+    flags: list[dict]
+    critic: dict | None
+    repairs: list[dict]
+    timings: dict
+    draft: str
+    stats: dict = field(default_factory=dict)
+
+    def to_dict(self) -> dict:
+        return dict(self.__dict__)
+
+
+# ---------------------------------------------------------------- parsing the model's answer
+
+LINE_NOISE = re.compile(r"^\s*(?:[-*•>#]+|\(?[0-9\u0660-\u0669]+[).:\-–]?)\s*")
+TEMPLATE = {"الصدر", "العجز", "الصدر | العجز"}
+
+
+def parse_verse(line: str) -> list[str] | None:
+    line = LINE_NOISE.sub("", line.replace("**", "").replace("«", "").replace("»", "")).strip()
+    if not line or ":" in line[:12] and not split_verse(line.split(":", 1)[1]):
+        return None
+    parts = split_verse(line)
+    if len(parts) != 2 or any(strip_marks(p) in TEMPLATE for p in parts):
+        return None
+    if any(len(strip_marks(p).split()) < 2 or not _mostly_arabic(p) for p in parts):
+        return None
+    return parts
+
+
+def _mostly_arabic(text: str) -> bool:
+    letters = [c for c in text if c.isalpha()]
+    return bool(letters) and sum("\u0621" <= c <= "\u064a" or "\u064b" <= c <= "\u0652" for c in letters) / len(letters) >= 0.9
+
+
+def parse_poem(text: str) -> tuple[str, str | None, list[list[str]]]:
+    text = strip_think(text)
+    title, meter, verses = "", None, []
+    for raw in text.splitlines():
+        line = raw.strip()
+        bare = strip_marks(line).replace("*", "").strip()
+        if bare.startswith("العنوان"):
+            title = line.split(":", 1)[-1].strip(" *") if ":" in line else bare.replace("العنوان", "").strip()
+            continue
+        if bare.startswith("البحر"):
+            meter = next((k for k, pat in ALIASES if re.search(pat, bare)), None)
+            continue
+        v = parse_verse(line)
+        if v:
+            verses.append(v)
+    return title, meter, verses
+
+
+# ---------------------------------------------------------------- scan helpers
+
+def foot_dict(f) -> dict:
+    return {"name": f.name, "pattern": f.pattern, "got": f.got, "errors": f.errors, "zihaf": f.zihaf,
+            "allowed": f.allowed}
+
+
+def scan_dict(s: PoemScan) -> dict:
+    rh = s.rhyme
+    return {
+        "meter": s.meter.key, "meter_ar": s.meter.ar, "form": s.form, "miftah": s.meter.miftah,
+        "meter_accuracy": s.meter_accuracy, "coverage": s.coverage, "margin": s.margin,
+        "ranking": [{"key": k, "ar": ar, "form": fm, "cost": c} for k, ar, fm, c in s.ranking[:5]],
+        "rhyme": None if not rh else {"rawi": rh.rawi, "rawi_name": rh.rawi_name, "vowel": rh.vowel,
+                                      "vowel_name": rh.vowel_name, "ha_wasl": rh.ha_wasl,
+                                      "consistency": rh.consistency, "per": rh.per},
+        "verses": [{"text": v.text, "ok": v.ok, "verse_ok": s.verse_ok(i), "errors": describe_errors(v),
+                    "hemis": [{"text": h.text, "arudi": h.arudi(), "cost": h.cost, "coverage": h.coverage,
+                               "feet": [foot_dict(f) for f in h.feet]} for h in v.hemis]}
+                   for i, v in enumerate(s.verses)],
+    }
+
+
+def verse_score(s: PoemScan, i: int) -> tuple[float, int]:
+    return s.verses[i].cost, int(bool(s.rhyme and s.rhyme.per[i]))
+
+
+# ---------------------------------------------------------------- the loop
+
+def compose(text: str, provider: Provider, opts: Options | None = None, on_event: Event | None = None) -> Result:
+    opts = opts or Options()
+    emit = on_event or (lambda kind, data: None)
+    t0 = time.time()
+    timings: dict[str, float] = {}
+    q = parse_request(text)
+    local = provider.name == "local"
+    count = opts.count or q.count or (4 if local else 6)
+    count = max(1, min(count, 20))
+    critic_on = opts.critic if opts.critic is not None else not local
+    emit("request", {"meter": q.meter, "meter_ar": BY_KEY[q.meter].ar if q.meter else None, "rawi": q.rawi,
+                     "rawi_name": LETTER_NAMES.get(q.rawi) if q.rawi else None, "count": count, "topic": q.topic,
+                     "form": q.form, "provider": provider.describe()})
+
+    # 1. draft
+    emit("stage", {"stage": "draft", "label": "كتابة المسودة"})
+    draft_text, title, verses = "", "", []
+    for attempt in range(2):
+        draft_text = provider.generate(prompts.draft(q, count, style=opts.style), prompts.SYSTEM,
+                                       temperature=opts.temperature, max_tokens=180 * count + 200,
+                                       on_text=lambda s: emit("draft_text", {"text": strip_think(s)}))
+        title, said_meter, verses = parse_poem(draft_text)
+        if verses:
+            break
+        if attempt == 0:
+            emit("note", {"text": "لم أجد أبياتًا بالصيغة المطلوبة في الرد، أعيد المحاولة."})
+    if not verses:
+        raise ProviderError("The model did not return any verses in the requested format.")
+    verses = verses[:count]
+    meter = q.meter or said_meter
+    timings["draft"] = time.time() - t0
+
+    # 2. verify
+    s = scan_poem(verses, meter=meter, rawi=q.rawi, form=q.form)
+    meter = s.meter.key
+    rawi = q.rawi or (s.rhyme.rawi if s.rhyme else None)
+    s = scan_poem(verses, meter=meter, rawi=rawi, form=s.form)
+    emit("scan", {"round": 0, "scan": scan_dict(s)})
+
+    # 3. repair
+    repairs: list[dict] = []
+    t1 = time.time()
+    for rnd in range(1, opts.rounds + 1):
+        broken = [i for i in range(len(verses)) if not s.verse_ok(i)]
+        if not broken:
+            break
+        emit("stage", {"stage": "repair", "label": f"إصلاح الأبيات المكسورة (الجولة {rnd})", "verses": broken})
+        for i in broken:
+            before = verse_score(s, i)
+            emit("repair_start", {"verse": i, "round": rnd, "errors": describe_errors(s.verses[i])})
+            prompt = prompts.repair(q if q.meter else _with_meter(q, meter), verses[i], s, i)
+            best = None
+            for cand_text in provider.samples(prompt, opts.k, prompts.SYSTEM, temperature=0.9, max_tokens=220):
+                cand = next((v for v in (parse_verse(l) for l in strip_think(cand_text).splitlines()) if v), None)
+                if not cand:
+                    continue
+                trial = verses[:i] + [cand] + verses[i + 1:]
+                ts = scan_poem(trial, meter=meter, rawi=rawi, form=s.form)
+                sc = verse_score(ts, i)
+                if sc < before and (best is None or sc < best[0]):
+                    best = (sc, cand, ts)
+            entry = {"verse": i, "round": rnd, "before": list(before), "accepted": best is not None}
+            if best:
+                entry.update(after=list(best[0]), old=verses[i], new=best[1])
+                verses[i], s = best[1], best[2]
+            repairs.append(entry)
+            emit("repair_done", {**entry, "scan": scan_dict(s)})
+    timings["repair"] = time.time() - t1
+
+    # 4. checks
+    flags = [{"verse": i, "blind": None, "original": originality.check(v)} for i, v in enumerate(verses)]
+    if opts.blind:
+        t2 = time.time()
+        emit("stage", {"stage": "blind", "label": "اختبار الشكل الأعمى"})
+        try:
+            for f, ok in zip(flags, blind_test(verses, provider, meter, s.form)):
+                f["blind"] = ok
+        except ProviderError as e:
+            emit("note", {"text": f"تعذّر اختبار الشكل الأعمى: {e}"})
+        timings["blind"] = time.time() - t2
+    critic = None
+    if critic_on:
+        t3 = time.time()
+        emit("stage", {"stage": "critic", "label": "رأي الناقد"})
+        critic = run_critic(text, verses, provider)
+        timings["critic"] = time.time() - t3
+    timings["total"] = time.time() - t0
+
+    sd = scan_dict(s)
+    stats = {"verses": len(verses), "meter_ok": sum(v.ok for v in s.verses), "verse_ok": sum(s.verse_ok(i) for i in range(len(verses))),
+             "meter_accuracy": s.meter_accuracy, "rhyme_consistency": s.rhyme.consistency if s.rhyme else 0.0,
+             "blind_review": sum(1 for f in flags if f["blind"] is False and s.verses[f["verse"]].ok),
+             "corpus_overlap": sum(1 for f in flags if f["original"]["flagged"]),
+             "repairs_tried": len(repairs), "repairs_accepted": sum(r["accepted"] for r in repairs)}
+    res = Result(text, provider.describe(), title or (q.topic or "قصيدة"), meter, s.meter.ar, s.form,
+                 s.rhyme.rawi if s.rhyme else rawi, verses, sd, flags, critic, repairs, timings, draft_text, stats)
+    emit("done", res.to_dict())
+    return res
+
+
+def _with_meter(q, meter):
+    from dataclasses import replace
+    return replace(q, meter=meter)
+
+
+def blind_test(verses: list[list[str]], provider: Provider, meter: str, form: str) -> list[bool | None]:
+    """Re-vocalize the stripped verses and re-scan them with licences allowed.
+
+    The rhyme word keeps the poet's vowels: its case ending is often decided by the rhyme, not by syntax,
+    so a fresh reading of it says nothing about forcing."""
+    plain = [f"{strip_marks(a)} | {strip_marks(b)}" for a, b in verses]
+    out = strip_think(provider.generate(prompts.vocalize(plain), prompts.SYSTEM, temperature=0.2,
+                                        max_tokens=160 * len(verses) + 100))
+    got = [v for v in (parse_verse(l) for l in out.splitlines()) if v]
+    results: list[bool | None] = []
+    for i, (a, b) in enumerate(verses):
+        cand = next((g for g in got if strip_marks(g[0]).split()[:2] == strip_marks(a).split()[:2]), None)
+        if cand is None and i < len(got) and len(got) == len(verses):
+            cand = got[i]
+        if cand is None:
+            results.append(None)
+            continue
+        cb = cand[1].split()
+        cb[-1] = b.split()[-1]                                     # keep the rhyme word as written
+        s = scan_poem([[cand[0], " ".join(cb)]], meter=meter, form=form, licences=True)
+        results.append(s.verses[0].ok)
+    return results
+
+
+def run_critic(request: str, verses: list[list[str]], provider: Provider) -> dict | None:
+    out = strip_think(provider.generate(prompts.critic(request, verses), None, temperature=0.2, max_tokens=700))
+    m = re.search(r"\{[\s\S]*\}", out)
+    if not m:
+        return None
+    try:
+        d = json.loads(m[0])
+    except ValueError:
+        return None
+    keys = ["topic", "imagery", "coherence", "language", "originality"]
+    scores = {k: int(d[k]) for k in keys if isinstance(d.get(k), (int, float, str)) and str(d.get(k)).isdigit()}
+    return {"scores": scores, "mean": sum(scores.values()) / len(scores) if scores else None,
+            "errors": [str(e) for e in d.get("errors", [])][:5], "comment": str(d.get("comment", ""))}
+
+
+def result_from_dict(d: dict[str, Any]) -> Result:
+    return Result(**d)

@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>قريض: مولّد الشعر العربي الموزون</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <div class="brand">
+      <h1>قَرِيض</h1>
+      <p>اكتب طلبك بالعربية، فينظم النموذج القصيدة، ثم يقطّعها مدقّق عروضي بيتًا بيتًا ويعيد ما انكسر وزنه إلى النموذج ليصلحه.</p>
+    </div>
+    <div class="model" id="model">…</div>
+    <nav class="tabs">
+      <a href="#compose" data-v="compose" aria-current="page">نَظْم</a>
+      <a href="#scan" data-v="scan">تقطيع</a>
+      <a href="#meters" data-v="meters">البحور</a>
+    </nav>
+  </div>
+</header>
+<main class="wrap">
+  <section class="view" id="v-compose">
+    <div class="grid2">
+      <form id="gen" class="card">
+        <label class="f" for="req">الطلب</label>
+        <textarea id="req" required>اكتب قصيدة عن حب الوطن على البحر الطويل</textarea>
+        <div class="chips" id="chips"></div>
+        <div class="opts">
+          <label>عدد الأبيات <input type="number" id="verses" min="1" max="20" placeholder="تلقائي"></label>
+          <label>النموذج <select id="provider"></select></label>
+        </div>
+        <div class="checks">
+          <label><input type="checkbox" id="blind" checked> اختبار الشكل الأعمى</label>
+          <label><input type="checkbox" id="critic"> رأي الناقد (أبطأ مع النموذج المحلي)</label>
+        </div>
+        <button class="primary" id="go" type="submit">انظم</button>
+        <ul class="steps" id="steps"></ul>
+      </form>
+      <div>
+        <pre class="draft poem-font" id="draft" hidden></pre>
+        <div id="result"><p class="empty">ستظهر القصيدة هنا، وتحت كل شطر تفعيلاته: الأخضر سليم، والكهرماني زحاف جائز، والأحمر مكسور.</p></div>
+      </div>
+    </div>
+  </section>
+  <section class="view" id="v-scan" hidden>
+    <div class="grid2">
+      <form id="scanf" class="card">
+        <label class="f" for="stext">الأبيات، بيت في كل سطر، والشطران بينهما |</label>
+        <textarea id="stext" rows="8">قِفَا نَبْكِ مِنْ ذِكْرَى حَبِيبٍ وَمَنْزِلِ | بِسِقْطِ اللِّوَى بَيْنَ الدَّخُولِ فَحَوْمَلِ</textarea>
+        <div class="opts"><label>البحر <select id="smeter"><option value="">تعرّف عليه تلقائيًّا</option></select></label></div>
+        <button class="primary" type="submit">قطّع</button>
+      </form>
+      <div id="sresult"></div>
+    </div>
+  </section>
+  <section class="view" id="v-meters" hidden><div id="mtable"></div></section>
+</main>
+<script src="/static/app.js"></script>
+</body>
+</html>

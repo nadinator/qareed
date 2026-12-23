@@ -1,0 +1,128 @@
+# Qareed (قريض): an Arabic poetry generator that checks its own meter
+
+You give Qareed a request in Arabic, for example `اكتب قصيدة عن حب الوطن على البحر الطويل`. A language model writes a draft. A rule-based prosody engine then scans every hemistich against the requested meter and sends each broken verse back to the model, with a diagnosis, for repair. The engine keeps a repair only if it scans strictly better than the original.
+
+## Run it
+
+You need Python 3.10 or newer. API keys are optional, and nothing needs configuring.
+
+```sh
+./run.sh                 # macOS / Linux: interactive session in the terminal
+run.bat                  # Windows (or .\run.ps1 in PowerShell)
+```
+
+The first run creates a private `.venv` and installs Qareed into it. When you send the first request, it downloads two things into a cache folder, once:
+
+- the llama.cpp runtime for your OS (about 25 MB);
+- an open-weight model, Qwen3.5-2B in Q4_K_M quantization (about 1.3 GB).
+
+After that the local model runs on the CPU and generation works offline.
+
+Other ways in, using the same launcher:
+
+```sh
+./run.sh "اكتب أربعة أبيات عن الأم على البحر الوافر"   # one poem, then exit
+./run.sh serve                                          # web interface at http://127.0.0.1:8765
+./run.sh scan "قِفَا نَبْكِ مِنْ ذِكْرَى حَبِيبٍ وَمَنْزِلِ | بِسِقْطِ اللِّوَى بَيْنَ الدَّخُولِ فَحَوْمَلِ"
+./run.sh eval            # measure the prosody engine (downloads the MetRec corpus from GitHub)
+./run.sh bench           # generate the benchmark requests; compare the first draft with the repaired poem
+./run.sh doctor          # what this machine has: runtime, model, providers, terminal
+./run.sh setup           # download the local model now instead of on first use
+./run.sh meters          # the 16 meters, their feet and al-Hilli's mnemonics
+```
+
+With Docker, nothing needs installing besides Docker itself:
+
+```sh
+docker compose run --rm qareed          # interactive session
+docker compose up web                   # web interface on http://localhost:8765
+```
+
+Each poem is saved to `./results/` as JSON plus a self-contained HTML page.
+
+### Choosing the model
+
+| Provider | When it is used | Setup |
+|---|---|---|
+| `local` | the default when no API key is set | nothing; downloaded on first use |
+| `claude` | `ANTHROPIC_API_KEY` is set | the key |
+| `openai` | `OPENAI_API_KEY` is set (any OpenAI-compatible API via `OPENAI_BASE_URL`) | the key |
+| `ollama` | an Ollama server is running locally | `QAREED_OLLAMA_MODEL`, optional |
+| `mock` | tests and offline demos: canned verses | nothing |
+
+To choose a provider, pass `-p`/`--provider`, set `QAREED_PROVIDER`, or type `/provider` in the session. The 2B local model is the slowest and weakest of these, and the repair loop exists to make up for that. A large API model writes much better drafts. Every other setting is listed in `src/qareed/config.py`.
+
+## How it works
+
+```
+request ──► parse (meter, rhyme letter, verse count, topic)
+        ──► model writes a fully vocalized draft                  [LLM]
+        ──► engine scans every hemistich, finds the rhyme          [rules]
+        ──► broken verse + diagnosis ──► model, k=3 candidates      [LLM]
+            engine keeps a candidate only if it scans better        [rules]   (2 rounds)
+        ──► checks: blind re-vocalization, corpus overlap, critic  [LLM + rules]
+        ──► poem, per-foot scansion, report
+```
+
+All model and backend code is Python. The browser only sends requests to the local server and draws the answers. The local model runs in llama.cpp's own `llama-server`, which Qareed downloads as a prebuilt binary, starts on 127.0.0.1, and stops on exit. That means no C++ compiler is needed.
+
+**The prosody engine** (`src/qareed/engine/`) turns text into its arudi writing, the text as it sounds. It then aligns the result against the 16 Khalilian meters.
+
+- Arudi writing:
+  - drops the hamzat al-wasl and assimilates sun letters;
+  - doubles shadda letters and adds the nun of tanween;
+  - drops the silent alif after waw al-jamaʿa;
+  - restores hidden long vowels (هذا، لكن، الله…);
+  - adds optional ishbaʿ, and a pausal reading at the line end.
+- Each meter is a sequence of foot slots, and each slot lists its allowed zihaf and ʿilla variants.
+- A hemistich becomes a string of mutaharrik (1) and sakin (0) units. An edit-distance alignment against each meter gives two things:
+  - the cost: how many units are broken;
+  - which foot broke, and how.
+- The rhyme module finds the rawi letter and its vowel, and flags verses that break them.
+
+**Checks that the engine cannot do alone:**
+
+- **Blind re-vocalization.** A model can force a verse onto the meter by vowelling words wrongly. To catch this, Qareed strips the diacritics, asks the model to vocalize the verse again, and re-scans it. During the re-scan it allows poetic licences and keeps the rhyme word as written. A verse that scans only with the poet's own vowels is marked ⚑ for review, not rejected, because a correct verse can also fail this test.
+- **Corpus overlap.** The hemistichs and word 4-grams of 55,440 MetRec verses are stored in a Bloom filter: only hashes, no text. A poem that comes too close to the corpus is marked ≈.
+- **Critic.** The model scores the poem 1 to 5 on topic, imagery, coherence, language and originality. The critic is on by default for API models and off for the local model, where it is slow. It reports the model's opinion, not a measurement.
+
+**Text normalization** applies Unicode NFC. This composes a decomposed hamza (و + ٔ → ؤ) and orders the marks consistently. Arabic presentation forms (ﻻ, ﷲ) are folded to their plain letters.
+
+## Measured quality of the engine
+
+`./run.sh eval` measures the engine on the MetRec corpus: 55,440 verses, each labelled with one of 14 meters. Results are grouped by how fully each verse is vocalized.
+
+| MetRec test split | verses | right meter ranked first | scans with zero broken units | also scans cleanly on a wrong meter |
+|---|---|---|---|---|
+| fully vocalized | 594 | 97.8% | 83.5% | 1.2% |
+| partly vocalized | 3,439 | 95.8% | 74.7% | 1.0% |
+| sparsely vocalized | 4,283 | 68.6% | 27.8% | 1.9% |
+
+On the train split the numbers are 97.5 / 80.1 / 0.7 for fully vocalized verses (n = 3,546), and 95.4 / 74.5 / 1.1 for partly vocalized ones. The rules were tuned partly by reading test-split failures, so the train split serves as a second check. Both result files are in `results/`.
+
+The generator's own output is always fully vocalized, which is the setting where the engine is most reliable. The remaining errors come from vowelling that is acceptable in a corpus verse but is not written out, plus rare licences.
+
+The gold set has 36 cases: al-Hilli's mnemonic line for each of the 16 meters, and 20 classical verses. The engine identifies and scans all 36 correctly (`pytest`).
+
+## Layout
+
+```
+src/qareed/
+  engine/        text normalization, arudi units, meters, alignment, rhyme, scanning, request parsing
+  pipeline/      prompts, generate-verify-repair loop, originality filter
+  providers/     local llama.cpp, Claude, OpenAI-compatible / Ollama, mock; downloads
+  eval/          gold set and MetRec evaluation
+  server/        FastAPI app and the static page (HTML/CSS/JS that only renders)
+  cli.py ui.py   the terminal interface
+  report.py      HTML/JSON report per poem
+  data/          the Bloom filter, gold cases, a sample poem for the mock model
+tests/           pytest: engine, pipeline (with scripted models), server, CLI
+```
+
+Run the tests with `.venv/bin/pytest` once `./run.sh` has set up the environment.
+
+## Notes
+
+- **Arabic in the terminal.** Most terminals print Arabic left to right, with the letters unjoined. Qareed therefore shapes and reorders each line itself. In terminals that handle bidirectional text natively, it prints the text unchanged: macOS Terminal, Konsole, and the GNOME/VTE terminals. If the text looks reversed, set `QAREED_BIDI=native` or `QAREED_BIDI=convert`. The HTML report and the web interface always render Arabic correctly.
+- **Intel Macs.** llama.cpp publishes no prebuilt CPU server for Intel Macs, so `local` is unavailable there. Use Docker, Ollama (`-p ollama`), or an API key instead.
+- **Speed.** Expect roughly one to three minutes per poem with the 2B model on a laptop CPU (an estimate), mostly spent on repairs. `/verses 3` and `--no-blind` make it faster.
