@@ -44,6 +44,7 @@ class Letter:
     sh: bool = False        # shadda
     tn: str | None = None   # tanween
     dg: bool = False        # dagger alif (hidden long a)
+    i: int = -1             # position among the word's written letters (-1: added by a spelling rule)
 
     def marked(self) -> bool:
         return bool(self.v or self.sk or self.sh or self.tn or self.dg)
@@ -86,4 +87,12 @@ def parse_word(word: str) -> list[Letter]:
             p.sh = True
             a.sh = False
         a.sk = False
+    for k, x in enumerate(out):
+        x.i = k
     return out
+
+
+def letter_spans(word: str) -> list[tuple[int, int]]:
+    """(start, end) of each written letter in the word, its marks included; matches parse_word's letters."""
+    starts = [k for k, ch in enumerate(word) if is_letter(ch)]
+    return [(s, starts[n + 1] if n + 1 < len(starts) else len(word)) for n, s in enumerate(starts)]

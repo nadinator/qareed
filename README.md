@@ -64,7 +64,7 @@ docker compose up web                  # the exact container the server runs
 
 Before using a GPU build, Qareed asks it which GPUs it can see (`llama-server --list-devices`). If it sees none, or the build fails to start, Qareed falls back to the next build and finally to the CPU, and says so in the log. A model too big for the GPU's memory is split between GPU and CPU automatically. `qareed doctor --gpu` shows what would be tried. The NVIDIA builds need a recent NVIDIA driver; nothing else needs installing.
 
-On a 2-core server the local model writes roughly 6 to 10 tokens a second, and a fully vocalized verse is about 60 tokens, so a four-verse poem takes one to two minutes. A laptop is usually faster. With the local model, the defaults are one repair round with two candidates, and no blind test, critic or example verse; the page's checkboxes turn them back on. The local model also gets short instructions that name the meter but never list its feet: a 2B model given the feet (فَعُولُنْ مَفَاعِيلُنْ) writes them out instead of a poem, and verses made of foot names are rejected if it does anyway.
+On a 2-core server the local model writes roughly 6 to 10 tokens a second, and a fully vocalized verse is about 60 tokens, so a four-verse poem takes one to two minutes. A laptop is usually faster. With a local model, the defaults are two repair rounds with two candidates each, the example verse and the blind test on, and the critic off; the page's checkboxes change them. The local model also gets short instructions that name the meter but never list its feet: a 2B model given the feet (فَعُولُنْ مَفَاعِيلُنْ) writes them out instead of a poem, and verses made of foot names are rejected if it does anyway.
 
 ### Putting the web interface online
 
@@ -75,7 +75,7 @@ git clone <this repository> && cd qareed
 sudo ./deploy/setup.sh        # installs Docker, asks for the domain, starts the site on the open Qwen model
 ```
 
-It needs a server with 2 CPUs and 4 GB of memory or more, ports 80 and 443 open, and a DNS record pointing the domain at the server. The script prints a link with an access code in it. Visitors with that link can generate poems; without it, they see the example poem and the reference pages but cannot generate. Generation is capped at 60 poems an hour in total. The site uses the open Qwen model; to also offer Claude, run `sudo ANTHROPIC_API_KEY=... ./deploy/setup.sh`.
+It needs a server with 2 CPUs and 4 GB of memory or more, ports 80 and 443 open, and a DNS record pointing the domain at the server. The script prints a link with an access code in it. Visitors with that link can generate poems; without it, they see the example poem and the reference pages but cannot generate. Generation is capped at 60 poems an hour in total. The site uses the open Qwen model; to also offer Claude, run `sudo ANTHROPIC_API_KEY=... ./deploy/setup.sh` (see "Claude: verses that scan" below).
 
 ### Choosing the model
 
@@ -83,7 +83,7 @@ It needs a server with 2 CPUs and 4 GB of memory or more, ports 80 and 443 open,
 |---|---|---|
 | `local` | the default when no API key is set: Qwen3.5-2B | nothing; downloaded on first use |
 | `qwen-4b`, `qwen-9b`, `qwen-35b` | chosen in the menu or with `-p` | nothing; each is downloaded the first time it is chosen |
-| `claude` | `ANTHROPIC_API_KEY` is set | the key |
+| `claude-opus`, `claude`, `claude-haiku` | `ANTHROPIC_API_KEY` is set: Claude Opus 5.5, Sonnet 5.5, Haiku 5.5 | the key (see below) |
 | `openai` | `OPENAI_API_KEY` is set (any OpenAI-compatible API via `OPENAI_BASE_URL`) | the key |
 | `ollama` | an Ollama server is running locally | `QAREED_OLLAMA_MODEL`, optional |
 | `mock` | tests and offline demos: canned verses | nothing |
@@ -100,6 +100,22 @@ The local models are all open Qwen models run by llama.cpp. Only one is loaded a
 | `qwen-35b` | Qwen3.6-35B-A3B | 22.1 GB | 32 GB | mixture of experts: about 3B of its 35B parameters work on each token, so it is much faster than its size suggests |
 
 `QAREED_LOCAL_MODELS=local,qwen-4b` limits the menu to those models, for example on a public server. `./run.sh setup -p qwen-9b` downloads a model ahead of time.
+
+### Claude: verses that scan
+
+The open models up to Qwen3.5-9B write Arabic that reads like verse but rarely keeps the meter: in testing, 0 of 4 verses scanned even after three repair rounds. A model has to place every short and long syllable, and small models cannot. Claude can. Four al-Ṭawīl verses on the default request, written by Claude Opus 5.5, scanned 4 of 4 with one rhyme throughout.
+
+With `ANTHROPIC_API_KEY` set, the menu offers three Claude models:
+
+| Provider | Model | Price per million tokens (input / output) | Estimated cost of a 4-verse poem |
+|---|---|---|---|
+| `claude-opus` | Claude Opus 5.5 | $4 / $20 | $0.20 to $1.20 |
+| `claude` | Claude Sonnet 5.5 | $2 / $10 | $0.10 to $0.60 |
+| `claude-haiku` | Claude Haiku 5.5 | $0.10 / $0.50 | under $0.03 |
+
+Claude 5.5 models think before they answer, and thinking is billed as output, so output is most of the cost. The low estimate is a draft that scans at once (3 calls: draft, blind test, critic). The high one is a draft where every verse needs both repair rounds (27 calls). The real figure is printed in the terminal log after each poem and shown on the page as "API cost". `QAREED_CLAUDE_EFFORT=low` (or `medium`, `high`) trades thinking depth for cost; unset, each model uses its own default. The three repair candidates for a verse are requested at the same time, so a poem takes about as long as a few calls in a row, typically one to two minutes.
+
+To cap the bill, buy prepaid credits in the Claude Console (the minimum is $5) and leave auto-reload off: when the credits run out, the API stops answering and Qareed shows the error. Nothing is charged beyond the balance. On the public server, add the key to `deploy/.env` (`ANTHROPIC_API_KEY=sk-ant-...`, and `QAREED_PROVIDER=claude` to make it the default) and run `sudo docker compose -f deploy/docker-compose.yml up -d`. `QAREED_MAX_PER_HOUR` limits poems per hour for all visitors together.
 
 ### The 35B model without a big machine
 

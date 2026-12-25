@@ -5,7 +5,7 @@ import re
 from copy import copy
 from dataclasses import dataclass
 
-from .text import (DAMMA, FATHA, FATHATAN, KASRA, TANWEEN, Letter, normalize, parse_word)
+from .text import (DAMMA, FATHA, FATHATAN, KASRA, TANWEEN, Letter, letter_spans, normalize, parse_word)
 
 SUN = set("تثدذرزسشصضطظلن")
 LONG_FOR = {DAMMA: "و", KASRA: "ي", FATHA: "ا"}
@@ -20,6 +20,7 @@ class Unit:
     opt: bool = False          # may be dropped at no cost (optional lengthening)
     w: int = 0                 # word index
     guessed: bool = False      # the letter carried no mark; v is a guess
+    src: int = -1              # the written letter it comes from (position in its word); -1 for added sounds
 
 
 def _skel(L: list[Letter]) -> str:
@@ -149,7 +150,7 @@ def hemistich_units(text: str, darb: bool = False) -> tuple[list[Unit], float]:
 
         # wasl at the start of a hemistich is pronounced as a hamza
         if wasl_here and not units:
-            units.append(Unit("ا", 1, FATHA if n > 1 and L[1].c == "ل" else KASRA, "hamza", w=wi))
+            units.append(Unit("ا", 1, FATHA if n > 1 and L[1].c == "ل" else KASRA, "hamza", w=wi, src=L[0].i))
             wasl_here = False
         # wasl inside a hemistich: two sakins meet across the words
         if wasl_here and units:
@@ -162,10 +163,15 @@ def hemistich_units(text: str, darb: bool = False) -> tuple[list[Unit], float]:
                 else:
                     u.v, u.vowel, u.kind = 1, (DAMMA if u.ch == "م" else KASRA), "c"   # مَنِ الـ
 
+        tag: tuple[int, int] | None = None            # (first unit, written letter) of the letter just read
         for i in range(n):
+            if tag:
+                _tag(units, *tag)
+                tag = None
             if skip[i] or silent[i]:
                 continue
             x = L[i]
+            tag = (len(units), x.i)
             ch = x.c
             if ch == "ٱ":
                 continue
@@ -265,6 +271,9 @@ def hemistich_units(text: str, darb: bool = False) -> tuple[list[Unit], float]:
                 ch = "ه"
             units.append(Unit(ch, v, None, "c", w=wi, guessed=True))
 
+        if tag:
+            _tag(units, *tag)
+
         # optional lengthenings inside the hemistich (sila)
         last = units[-1] if units else None
         if not last_word and last is not None and last.w == wi and len(units) - w_start >= 2:
@@ -281,6 +290,44 @@ def hemistich_units(text: str, darb: bool = False) -> tuple[list[Unit], float]:
     if units and units[-1].v == 1:
         units.append(Unit(LONG_FOR.get(units[-1].vowel, "ا"), 0, None, "ishba", opt=not darb, w=units[-1].w))
     return units, (marked_count / consonants if consonants else 0.0)
+
+
+def _tag(units: list[Unit], start: int, src: int) -> None:
+    for u in units[start:]:
+        if u.src < 0:
+            u.src = src
+
+
+def foot_text(text: str, units: list[Unit], idxs: list[int]) -> str:
+    """The part of the hemistich, as written, that a foot covers.
+
+    Feet cut across words, so a word may be split between two feet; the cut is marked with a tatweel (ـ).
+    A letter that sounds on both sides of a cut (a shadda, a long vowel) is shown in both feet.
+    """
+    words = [w for w in normalize(text).split(" ") if w]
+    sel = sorted(k for k in idxs if 0 <= k < len(units))
+    if not sel:
+        return ""
+    src, first, last = [], {}, {}
+    for k, u in enumerate(units):                    # added sounds belong to the letter before them
+        s = u.src if u.src >= 0 else (src[k - 1] if k and units[k - 1].w == u.w else -1)
+        src.append(s)
+        first.setdefault(u.w, k)
+        last[u.w] = k
+    pieces = []
+    for w in dict.fromkeys(units[k].w for k in sel):
+        if not 0 <= w < len(words):
+            continue
+        ks = [k for k in sel if units[k].w == w]
+        word, spans = words[w], letter_spans(words[w])
+        if not spans:
+            continue
+        end = len(spans) - 1
+        lo = 0 if ks[0] == first[w] or src[ks[0]] < 0 else min(src[ks[0]], end)
+        hi = end if ks[-1] == last[w] or src[ks[-1]] < 0 else min(src[ks[-1]], end)
+        piece = word[spans[lo][0]:spans[max(lo, hi)][1]]
+        pieces.append(("ـ" if lo > 0 else "") + piece + ("ـ" if hi < end else ""))
+    return " ".join(pieces)
 
 
 def readings(units: list[Unit], text: str, darb: bool, licences: bool = False) -> list[list[Unit]]:

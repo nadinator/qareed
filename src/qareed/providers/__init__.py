@@ -46,8 +46,9 @@ def available() -> list[dict]:
                     "download_gb": m.download_gb})
     out.append({"name": "openrouter", "label": f"{_openrouter_title()} via OpenRouter",
                 "ready": bool(os.environ.get("OPENROUTER_API_KEY")), "note": "set OPENROUTER_API_KEY to enable"})
-    out.append({"name": "claude", "label": f"Claude ({config.CLAUDE_MODEL})", "ready": bool(os.environ.get("ANTHROPIC_API_KEY")),
-                "note": "set ANTHROPIC_API_KEY to enable"})
+    for cm in config.CLAUDE_MODELS:
+        out.append({"name": cm.name, "label": f"{cm.title} (Anthropic API)", "ready": bool(os.environ.get("ANTHROPIC_API_KEY")),
+                    "note": f"{cm.note}; set ANTHROPIC_API_KEY to enable", "api": "anthropic"})
     out.append({"name": "openai", "label": f"OpenAI-compatible ({os.environ.get('OPENAI_BASE_URL', 'api.openai.com')})",
                 "ready": bool(os.environ.get("OPENAI_API_KEY")), "note": "set OPENAI_API_KEY (and OPENAI_BASE_URL) to enable"})
     om = ollama_models()
@@ -77,16 +78,19 @@ def resolve(name: str | None = None) -> Provider:
             name = "local"
     if name in config.LOCAL_BY_NAME:
         name = config.LOCAL_BY_NAME[name].name                   # "qwen-2b" is another name for "local"
+    if name in config.CLAUDE_BY_NAME:
+        name = config.CLAUDE_BY_NAME[name].name                  # "claude-sonnet" is another name for "claude"
     if name in _cache:
         return _cache[name]
     if name in config.LOCAL_BY_NAME:
         p: Provider = LlamaCpp(config.LOCAL_BY_NAME[name])
-    elif name == "claude":
+    elif name in config.CLAUDE_BY_NAME:
         from .anthropic import Claude
         key = os.environ.get("ANTHROPIC_API_KEY")
         if not key:
             raise ProviderError("Set ANTHROPIC_API_KEY to use Claude, or drop --provider to use the local model.")
-        p = Claude(key, config.CLAUDE_MODEL)
+        cm = config.CLAUDE_BY_NAME[name]
+        p = Claude(key, cm.model, cm.title, name=cm.name, price=cm.price)
     elif name == "openai":
         from .openai_compat import OpenAICompatible
         key = os.environ.get("OPENAI_API_KEY")
@@ -115,7 +119,8 @@ def resolve(name: str | None = None) -> Provider:
         p = Mock()
     else:
         local = ", ".join(m.name for m in config.LOCAL_MODELS)
-        raise ProviderError(f"Unknown provider '{name}'. Choose auto, {local}, openrouter, claude, openai, ollama or mock.")
+        raise ProviderError(f"Unknown provider '{name}'. Choose auto, {local}, claude, claude-opus, claude-haiku, "
+                            "openrouter, openai, ollama or mock.")
     _cache[name] = p
     return p
 

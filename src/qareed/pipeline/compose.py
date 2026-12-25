@@ -20,6 +20,7 @@ from typing import Any, Callable
 from ..engine import BY_KEY, LETTER_NAMES, parse_request, scan_poem, split_verse, strip_marks
 from ..engine.request import ALIASES
 from ..engine.scan import PoemScan, describe_errors
+from ..engine.units import foot_text
 from ..providers.base import Provider, ProviderError, strip_think
 from . import originality, prompts
 
@@ -157,8 +158,9 @@ def parse_poem(text: str) -> tuple[str, str | None, list[list[str]]]:
 
 def foot_dict(f, h=None) -> dict:
     letters = "".join(h.units[i].ch for i in f.units if i < len(h.units)) if h is not None else ""
+    text = foot_text(h.text, h.units, f.units) if h is not None else ""
     return {"name": f.name, "pattern": f.pattern, "got": f.got, "errors": f.errors, "zihaf": f.zihaf,
-            "allowed": f.allowed, "letters": letters}
+            "allowed": f.allowed, "letters": letters, "text": text}
 
 
 def scan_dict(s: PoemScan) -> dict:

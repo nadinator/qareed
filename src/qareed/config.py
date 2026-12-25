@@ -2,11 +2,13 @@
 
 Override with environment variables if you want:
   QAREED_HOME            cache folder (default: ~/.cache/qareed, or %LOCALAPPDATA%\\qareed on Windows)
-  QAREED_PROVIDER        auto | local | qwen-4b | qwen-9b | qwen-35b | claude | openai | ollama | mock
+  QAREED_PROVIDER        auto | local | qwen-4b | qwen-9b | qwen-35b | claude | claude-opus | claude-haiku
+                         | openrouter | openai | ollama | mock
   QAREED_LOCAL_MODEL     Hugging Face repo of the default local model (default: unsloth/Qwen3.5-2B-GGUF)
   QAREED_LOCAL_QUANT     quantization to pick from that repo (default: Q4_K_M)
   QAREED_LOCAL_MODELS    which local models to offer, e.g. "local,qwen-4b" (default: all that fit in memory)
-  ANTHROPIC_API_KEY      enables the Claude provider       (QAREED_CLAUDE_MODEL, default claude-sonnet-5-5)
+  ANTHROPIC_API_KEY      enables the Claude models: claude (Sonnet 5.5), claude-opus, claude-haiku
+                         (QAREED_CLAUDE_MODEL replaces Sonnet 5.5; QAREED_CLAUDE_EFFORT = low | medium | high)
   OPENAI_API_KEY         enables an OpenAI-compatible API  (OPENAI_BASE_URL, QAREED_OPENAI_MODEL)
   OPENROUTER_API_KEY     enables OpenRouter (QAREED_OPENROUTER_MODEL, default qwen/qwen3.6-35b-a3b)
   QAREED_OLLAMA_MODEL    model to use when a local Ollama server is running
@@ -80,6 +82,30 @@ def memory_gb() -> float | None:
         return None
 LLAMA_CPP_TAG = os.environ.get("QAREED_LLAMA_TAG", "b13572")     # llama.cpp release with Qwen3.5 support
 CLAUDE_MODEL = os.environ.get("QAREED_CLAUDE_MODEL", "claude-sonnet-5-5")
+
+# Dollars per million input and output tokens (thinking is billed as output), from Anthropic's price list.
+CLAUDE_PRICES = {"claude-opus-5-5": (4.0, 20.0), "claude-sonnet-5-5": (2.0, 10.0), "claude-haiku-5-5": (0.10, 0.50)}
+
+
+@dataclass
+class ApiModel:
+    name: str          # provider name in menus and --provider
+    model: str         # API model id
+    title: str
+    note: str
+
+    @property
+    def price(self) -> tuple[float, float] | None:
+        return CLAUDE_PRICES.get(self.model)
+
+
+CLAUDE_MODELS = [
+    ApiModel("claude-opus", "claude-opus-5-5", "Claude Opus 5.5", "most capable; about twice the cost of Sonnet"),
+    ApiModel("claude", CLAUDE_MODEL, "Claude Sonnet 5.5" if CLAUDE_MODEL == "claude-sonnet-5-5" else CLAUDE_MODEL,
+             "a balance of quality and cost"),
+    ApiModel("claude-haiku", "claude-haiku-5-5", "Claude Haiku 5.5", "fastest and cheapest"),
+]
+CLAUDE_BY_NAME = {m.name: m for m in CLAUDE_MODELS} | {"claude-sonnet": CLAUDE_MODELS[1]}
 OPENAI_MODEL = os.environ.get("QAREED_OPENAI_MODEL", "gpt-4o-mini")
 OPENROUTER_MODEL = os.environ.get("QAREED_OPENROUTER_MODEL", "qwen/qwen3.6-35b-a3b")
 CONTEXT = 4096

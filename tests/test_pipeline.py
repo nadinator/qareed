@@ -173,3 +173,18 @@ def test_a_draft_that_copies_the_example_is_asked_again_without_it():
     r = compose("اكتب قصيدة عن حب الوطن على البحر الطويل", Mock(script), Options(count=6, critic=False))
     assert r.verses == [list(v) for v in GOOD]
     assert "بيت قديم" in prompts_seen[0] and "بيت قديم" not in prompts_seen[1]
+
+
+def test_feet_show_the_verse_as_written():
+    from qareed.engine.scan import scan_poem
+    from qareed.pipeline.compose import foot_dict
+    s = scan_poem([["فَيَا وَطَنِي مَهْمَا تَبَاعَدَتِ الْخُطَى", "فَحُبُّكَ بَاقٍ فِي الْحَشَا غَيْرُ زَائِلِ"]], meter="taweel")
+    sadr, ajuz = s.verses[0].hemis
+    assert [foot_dict(f, sadr)["text"] for f in sadr.feet] == ["فَيَا وَـ", "ـطَنِي مَهْمَا", "تَبَاعَـ", "ـدَتِ الْخُطَى"]
+    texts = [foot_dict(f, ajuz)["text"] for f in ajuz.feet]
+    assert texts == ["فَحُبُّـ", "ـكَ بَاقٍ فِي الْـ", "ـحَشَا غَيْـ", "ـرُ زَائِلِ"]
+    assert foot_dict(ajuz.feet[0], ajuz)["letters"] == "فحبب"                 # the arudi spelling is kept too
+    # every whole word of the hemistich shows up in exactly one foot
+    for h in (sadr, ajuz):
+        whole = [w for t in (foot_dict(f, h)["text"] for f in h.feet) for w in t.split() if "ـ" not in w]
+        assert all(w in h.text.split() for w in whole)

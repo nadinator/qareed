@@ -1,4 +1,5 @@
 """The catalogue of local Qwen models: naming, memory filter, cache lookup, one model at a time."""
+import pytest
 from qareed import config
 from qareed.providers import available, local_models, resolve
 from qareed.providers.llamacpp import LlamaCpp, _cached_file, _running
@@ -127,3 +128,61 @@ def test_serve_logs_downloads_every_ten_percent(caplog, monkeypatch):
     lines = [m for m in caplog.messages if m.startswith("downloading")]
     assert len(lines) == 11 and lines[-1].endswith("(100%)")
     assert any(m.startswith("poem requested") for m in caplog.messages) and any(m.startswith("poem done") for m in caplog.messages)
+
+
+def _claude_stream(text, inp=120, out=900):
+    import json as _j
+    evs = [{"type": "message_start", "message": {"usage": {"input_tokens": inp}}},
+           {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking"}},
+           {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "counting"}},
+           {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": text}},
+           {"type": "message_delta", "usage": {"output_tokens": out}},
+           {"type": "message_stop"}]
+    return "".join(f"event: {e['type']}\ndata: {_j.dumps(e, ensure_ascii=False)}\n\n" for e in evs).encode()
+
+
+def test_claude_sends_no_sampling_settings_and_counts_cost(monkeypatch):
+    import json as _j
+    import httpx
+    from qareed.providers.anthropic import Claude, MAX_TOKENS
+
+    seen = []
+
+    def handler(req):
+        seen.append(_j.loads(req.content))
+        return httpx.Response(200, content=_claude_stream("بَيْتٌ"))
+
+    monkeypatch.setenv("QAREED_CLAUDE_EFFORT", "medium")
+    c = Claude("k", "claude-sonnet-5-5", "Claude Sonnet 5.5", price=(2.0, 10.0), transport=httpx.MockTransport(handler))
+    assert c.generate("اكتب", "system", temperature=0.9, max_tokens=200) == "بَيْتٌ"        # thinking text is dropped
+    body = seen[0]
+    assert "temperature" not in body and "top_p" not in body and "top_k" not in body      # Claude 5.5 rejects them
+    assert body["max_tokens"] == MAX_TOKENS and body["output_config"] == {"effort": "medium"}
+    assert c.usage == {"input": 120, "output": 900, "calls": 1}
+    assert abs(c.cost() - (120 * 2 + 900 * 10) / 1e6) < 1e-12
+    assert len(c.samples("اكتب", 3)) == 3 and c.usage["calls"] == 4
+
+
+def test_claude_retries_when_overloaded(monkeypatch):
+    import httpx
+    import qareed.providers.anthropic as an
+
+    monkeypatch.setattr(an.time, "sleep", lambda s: None)
+    answers = [httpx.Response(529, json={"type": "error", "error": {"type": "overloaded_error"}}),
+               httpx.Response(200, content=_claude_stream("نَعَمْ"))]
+    c = an.Claude("k", "claude-haiku-5-5", transport=httpx.MockTransport(lambda req: answers.pop(0)))
+    assert c.generate("x") == "نَعَمْ"
+    bad = an.Claude("k", "claude-haiku-5-5", transport=httpx.MockTransport(lambda req: httpx.Response(400, json={"error": "no"})))
+    with pytest.raises(an.ProviderError, match="HTTP 400"):
+        bad.generate("x")
+
+
+def test_three_claude_models_offered(monkeypatch):
+    from qareed import providers
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+    providers._cache.clear()
+    names = {p["name"]: p for p in providers.available()}
+    assert {"claude", "claude-opus", "claude-haiku"} <= set(names) and names["claude-opus"]["ready"]
+    assert providers.resolve("claude-sonnet").model == "claude-sonnet-5-5"
+    assert providers.resolve("claude-opus").price == (4.0, 20.0)
+    providers._cache.clear()

@@ -60,11 +60,15 @@ const EXAMPLES = [                       // example requests: in Arabic, as the 
 ];
 
 // ---------- rendering a scanned poem ----------
+// The tile shows the part of the verse the foot covers, as written (a word split between feet is marked ـ);
+// the prosodic (arudi) spelling the engine scanned is in the tooltip.
 function footHTML(f) {
   const name = translit(f.name);
-  if (!f.errors) return `<span class="ft" title="${esc(name)}"><span class="fl">${esc(f.letters)}</span><span class="sy">${SYM(f.got)}</span><span class="fn">${esc(name)}</span></span>`;
+  const words = f.text || f.letters;
+  const spelled = f.letters ? ` · prosodic spelling (الكتابة العروضية): ${f.letters}` : "";
+  if (!f.errors) return `<span class="ft" title="${esc(name + spelled)}"><span class="fl">${esc(words)}</span><span class="sy">${SYM(f.got)}</span><span class="fn">${esc(name)}</span></span>`;
   const allowed = f.allowed.map(translit).join(" or ");
-  return `<span class="ft err" title="expected ${esc(allowed)}"><span class="fl">${esc(f.letters) || "—"}</span><span class="sy">${SYM(f.got) || "∅"}</span><span class="fn">expected ${esc(name)}</span></span>`;
+  return `<span class="ft err" title="${esc("expected " + allowed + spelled)}"><span class="fl">${esc(words) || "—"}</span><span class="sy">${SYM(f.got) || "∅"}</span><span class="fn">expected ${esc(name)}</span></span>`;
 }
 function rhymeIssue(c) {
   if (c.kind === "none") return "No rhyme found at the end of this verse";
@@ -132,6 +136,7 @@ function renderSheet(title, scan, opt = {}) {
     }
     if (opt.critic && opt.critic.mean) sc.push(scoreHTML("Critic", opt.critic.mean.toFixed(1) + "/5", "meaning, imagery, coherence, language, originality"));
     if (opt.timings && opt.timings.total) sc.push(scoreHTML("Time", secs(opt.timings.total), ["draft", "repair", "blind", "critic"].filter(k => opt.timings[k]).map(k => `${k} ${secs(opt.timings[k])}`).join(" · ")));
+    if (opt.usage && opt.usage.dollars != null) sc.push(scoreHTML("API cost", "$" + opt.usage.dollars.toFixed(opt.usage.dollars < 0.1 ? 3 : 2), `${plural(opt.usage.calls, "call")} · ${Math.round((opt.usage.input + opt.usage.output) / 1000)}k tokens`));
     h += `<div class="scores">${sc.join("")}</div>`;
   }
   if (opt.critic && opt.critic.comment) {
@@ -297,7 +302,7 @@ $("composeForm").addEventListener("submit", async e => {
         const ok = d.scan.verses.filter(v => v.verse_ok).length, n = d.scan.verses.length;
         state.phase = { kind: "final", title: "Final poem", detail: `Finished in ${secs(d.timings.total)} · ${ok} of ${n} verses scan` };
         const rep = new Set((d.repairs || []).filter(r => r.accepted).map(r => r.verse));
-        renderSheet(d.title, d.scan, { repaired: rep, round0: state.round0, flags: d.flags, critic: d.critic, timings: d.timings, final: true });
+        renderSheet(d.title, d.scan, { repaired: rep, round0: state.round0, flags: d.flags, critic: d.critic, timings: d.timings, usage: d.usage, final: true });
         $("copyBtn").disabled = false;
         const li = document.createElement("li"); li.className = "done"; li.innerHTML = `<span>Finished</span><span class="t">${secs(d.timings.total)}</span>`; steps.appendChild(li);
         const h = store.get("qareed.poems.v2", []); h.unshift({ at: Date.now(), request: body.request, title: d.title, verses: d.verses }); store.set("qareed.poems.v2", h.slice(0, 20));
@@ -356,9 +361,9 @@ function renderMethod(d) {
   </div>
   <h3>The model on this server</h3>
   <p>The site runs Qwen3.5-2B, an open model, on the server's own processor with llama.cpp, so nothing is sent to an outside AI service. A model this small writes about 6 to 10 tokens a second on two processor cores, and one fully vocalized verse is about 60 tokens, so a four-verse poem takes one to two minutes. Four settings keep it at that. A grammar makes the model answer in the exact verse format, with no explanations. Its instructions are short and name the meter without listing its feet, because a model this size copies the feet (or an example verse) instead of writing a poem; verses made of foot names are rejected and the draft is asked for again. Repairs sample two candidates per broken verse, for two rounds, and the critic is off unless you tick it. Answers that loop on a word ("أَنَا أَنَا أَنَا") or copy the example verse are discarded. </p>
-  <p>The model menu also offers bigger open Qwen models when the machine has the memory for them: Qwen3.5-4B (2.7 GB download, about 8 GB of memory), Qwen3.5-9B (5.7 GB, 12 GB) and Qwen3.6-35B-A3B (22 GB, 32 GB). The last is a mixture-of-experts model that uses about 3B of its 35B parameters for each token, so it runs much faster than its size suggests. Each is downloaded the first time it is chosen, and only one is loaded at a time. The 2B and 4B models get the short instructions; the 9B and 35B models get the full meter specification. A model through an API (Claude, OpenAI or Ollama) also works.</p>
+  <p>The model menu also offers bigger open Qwen models when the machine has the memory for them: Qwen3.5-4B (2.7 GB download, about 8 GB of memory), Qwen3.5-9B (5.7 GB, 12 GB) and Qwen3.6-35B-A3B (22 GB, 32 GB). The last is a mixture-of-experts model that uses about 3B of its 35B parameters for each token, so it runs much faster than its size suggests. Each is downloaded the first time it is chosen, and only one is loaded at a time. The 2B and 4B models get the short instructions; the 9B and 35B models get the full meter specification. A model through an API (Claude, OpenAI or Ollama) also works. When the server has an Anthropic API key, the menu offers Claude Opus 5.5, Sonnet 5.5 and Haiku 5.5. In testing, the open models up to 9B rarely kept the meter, while verses written by Claude Opus 5.5 scanned.</p>
   <h3>The prosody engine</h3>
-  <p>It rewrites each half-verse in arudi writing, where what is pronounced is written: shadda doubles a letter, tanwīn adds a nūn, the connecting hamza (hamzat al-waṣl, ${ar("همزة الوصل")}) drops inside a line, the sun-letter lām assimilates, hidden long vowels are restored, the silent alif after the plural wāw is removed, and the last vowel of the verse is lengthened (ishbāʿ, ${ar("إشباع")}).</p>
+  <p>It rewrites each half-verse in arudi writing, where what is pronounced is written: shadda doubles a letter, tanwīn adds a nūn, the connecting hamza (hamzat al-waṣl, ${ar("همزة الوصل")}) drops inside a line, the sun-letter lām assimilates, hidden long vowels are restored, the silent alif after the plural wāw is removed, and the last vowel of the verse is lengthened (ishbāʿ, ${ar("إشباع")}). Under each verse, every foot shows the part of the verse it covers. Feet cut across words, so a word split between two feet is marked with ـ, and a doubled letter or a long vowel that sounds on both sides of the cut appears in both. Hover over a foot to see its arudi spelling.</p>
   <p>The resulting voweled/silent sequence is aligned against every form of the 16 meters, full and shortened, with their licensed variations (ziḥāfāt, ${ar("زحافات")}, and ʿilal, ${ar("علل")}), as an approximate match with edit costs. The alignment says which foot broke, what was expected and what arrived, and the repair prompt sends exactly that back to the model.</p>
   <h3>Held-out results</h3>
   ${Object.entries(B).map(([k, v]) => bar(`${k.replace("full", "Fully vocalized").replace("partial", "Partly vocalized").replace("sparse", "Barely vocalized")} · n=${v.n}`, v.top1)).join("")}
@@ -407,7 +412,7 @@ addEventListener("hashchange", route);
     fillSelect($("optProvider"), state.providers.map(p => [p.name, LABELS[p.name] || p.label]));
     if (info.provider && state.providers.some(p => p.name === info.provider)) $("optProvider").value = info.provider;
     const sel = () => state.providers.find(p => p.name === $("optProvider").value);
-    const note = () => { const p = sel(); $("availNote").textContent = !p ? "No model is set up on this server." : p.local && !p.downloaded ? `The first poem with ${p.label.split(" (")[0]} downloads ${p.download_gb} GB, which takes a few minutes. Bigger models write better verse but take longer per poem.` : ""; };
+    const note = () => { const p = sel(); $("availNote").textContent = !p ? "No model is set up on this server." : p.local && !p.downloaded ? `The first poem with ${p.label.split(" (")[0]} downloads ${p.download_gb} GB, which takes a few minutes. Bigger models write better verse but take longer per poem.` : p.api === "anthropic" ? `${p.label.split(" (")[0]} runs on Anthropic's servers and thinks before it writes, so a poem takes a minute or two. Each poem is billed to the server's API key; its cost shows when the poem is finished.` : ""; };
     $("optProvider").addEventListener("change", note);
     note();
     $("goBtn").disabled = !state.providers.length;

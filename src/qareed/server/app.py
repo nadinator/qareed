@@ -53,6 +53,23 @@ class ScanIn(BaseModel):
 log = logging.getLogger("qareed")      # one line per event worth knowing: requests, downloads, model start, results
 
 
+def _spent(p, before: dict) -> dict | None:
+    """Tokens and dollars one poem used, for API models that count them."""
+    usage = getattr(p, "usage", None)
+    if not usage:
+        return None
+    d = {k: usage.get(k, 0) - before.get(k, 0) for k in ("input", "output", "calls")}
+    cost = p.cost(d) if hasattr(p, "cost") else None
+    return {**d, "dollars": round(cost, 4) if cost is not None else None}
+
+
+def _spent_text(spent: dict | None) -> str:
+    if not spent:
+        return ""
+    money = f", about ${spent['dollars']:.3f}" if spent.get("dollars") is not None else ""
+    return f"; {spent['calls']} API calls, {spent['input']:,} tokens in, {spent['output']:,} out{money}"
+
+
 def _gb(n: float) -> str:
     return f"{n / 1e9:.1f} GB"
 
@@ -180,13 +197,18 @@ def create_app(provider: Provider | None = None) -> FastAPI:
                         log.info("model ready: %s", p.describe())
                     opts = Options(count=body.verses, critic=body.critic, blind=body.blind, rounds=body.rounds,
                                    example=body.example, style=body.style, meter=body.meter, rawi=body.rawi)
+                    before = dict(getattr(p, "usage", {}) or {})
                     res = compose(body.request, p, opts, on_event)
+                    spent = _spent(p, before)
                 r = res.to_dict()
+                if spent:
+                    r["usage"] = spent
                 _, hp = report.save(r)
                 r["report"] = hp.name
                 st = res.stats
-                log.info("poem done in %.0f s: %d of %d verses scan, %d of %d repairs kept", time.time() - t0,
-                         st["verse_ok"], st["verses"], st["repairs_accepted"], st["repairs_tried"])
+                log.info("poem done in %.0f s: %d of %d verses scan, %d of %d repairs kept%s", time.time() - t0,
+                         st["verse_ok"], st["verses"], st["repairs_accepted"], st["repairs_tried"],
+                         _spent_text(spent))
                 events.put(("done", r))
             except Cancelled:
                 log.info("poem stopped by the visitor after %.0f s", time.time() - t0)
