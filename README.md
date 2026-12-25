@@ -51,6 +51,19 @@ Each poem is saved to `./results/` as JSON plus a self-contained HTML page.
 docker compose up web                  # the exact container the server runs
 ```
 
+`./run.sh serve` logs to the terminal: each poem request, model downloads (every 10%), when a model is loaded and on which device, and how each poem ended. On the server the same lines appear in `sudo docker compose -f deploy/docker-compose.yml logs -f qareed`.
+
+**GPU testing mode.** By default the local models run on the CPU, like the server, so local timings match it. `./run.sh serve --gpu` (or `QAREED_GPU=1`) lets llama.cpp use this machine's GPU instead, for faster testing:
+
+| Machine | What `--gpu` uses |
+|---|---|
+| Mac with Apple Silicon | Metal; the standard macOS build already includes it |
+| Windows with an NVIDIA GPU | llama.cpp's CUDA 12.4 build, plus its CUDA libraries (downloaded once) |
+| Linux with an NVIDIA GPU | the CUDA 12.8 build plus its libraries |
+| Other Windows or Linux GPUs | the Vulkan build |
+
+Before using a GPU build, Qareed asks it which GPUs it can see (`llama-server --list-devices`). If it sees none, or the build fails to start, Qareed falls back to the next build and finally to the CPU, and says so in the log. A model too big for the GPU's memory is split between GPU and CPU automatically. `qareed doctor --gpu` shows what would be tried. The NVIDIA builds need a recent NVIDIA driver; nothing else needs installing.
+
 On a 2-core server the local model writes roughly 6 to 10 tokens a second, and a fully vocalized verse is about 60 tokens, so a four-verse poem takes one to two minutes. A laptop is usually faster. With the local model, the defaults are one repair round with two candidates, and no blind test, critic or example verse; the page's checkboxes turn them back on. The local model also gets short instructions that name the meter but never list its feet: a 2B model given the feet (فَعُولُنْ مَفَاعِيلُنْ) writes them out instead of a poem, and verses made of foot names are rejected if it does anyway.
 
 ### Putting the web interface online
@@ -77,7 +90,7 @@ It needs a server with 2 CPUs and 4 GB of memory or more, ports 80 and 443 open,
 
 To choose a provider, pass `-p`/`--provider`, set `QAREED_PROVIDER`, or type `/provider` in the session. The 2B local model is the weakest of these, and the repair loop exists to make up for that. Every other setting is listed in `src/qareed/config.py`.
 
-The local models are all open Qwen models run by llama.cpp. Only one is loaded at a time, and the menu offers a model only if the machine has the memory it needs:
+The local models are all open Qwen models run by llama.cpp. Only one is loaded at a time, and the menu offers a model only if the machine has the memory it needs. Picking one in the web page downloads nothing by itself: the first poem with it does. The server checks the cache folder (`~/.cache/qareed/models`, `%LOCALAPPDATA%\qareed\models` on Windows, the `qareed-cache` volume in Docker), asks Hugging Face for the repository's file list, picks the file for the model's quantization, and downloads it with resume and retries while the page and the terminal show progress. Later poems load it from the cache. Delete a file there to remove a model.
 
 | Provider | Model | Download | Memory | Notes |
 |---|---|---|---|---|

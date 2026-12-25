@@ -73,3 +73,57 @@ def test_openrouter_turns_thinking_off(monkeypatch):
     assert p.base_url == "https://openrouter.ai/api/v1" and p.model == "qwen/qwen3.6-35b-a3b"
     assert p.extra == {"reasoning": {"enabled": False}} and not getattr(p, "local", False)
     assert next(a for a in available() if a["name"] == "openrouter")["ready"]
+
+
+def test_gpu_runtimes_per_platform(monkeypatch):
+    import qareed.providers.llamacpp as lc
+
+    def on(system, machine, nvidia):
+        monkeypatch.setattr(lc.platform, "system", lambda: system)
+        monkeypatch.setattr(lc.platform, "machine", lambda: machine)
+        monkeypatch.setattr(lc, "has_nvidia", lambda: nvidia)
+        return [(r.name, r.assets) for r in lc.runtimes(True)]
+
+    assert [n for n, _ in on("Darwin", "arm64", False)] == ["metal", "cpu"]
+    win = on("Windows", "AMD64", True)
+    assert [n for n, _ in win] == ["cuda", "vulkan", "cpu"]
+    assert win[0][1] == ("llama-{tag}-bin-win-cuda-12.4-x64.zip", "cudart-llama-bin-win-cuda-12.4-x64.zip")
+    lin = on("Linux", "x86_64", True)
+    assert lin[0][1] == ("llama-{tag}-bin-ubuntu-cuda-12.8-x64.tar.gz", "cudart-llama-{tag}-bin-ubuntu-cuda-12.8-x64.tar.gz")
+    assert [n for n, _ in on("Linux", "x86_64", False)] == ["vulkan", "cpu"]
+    assert [r.args for r in lc.runtimes(False)] == [("--device", "none")]       # servers: CPU only
+
+
+def test_device_list_parsing(monkeypatch, tmp_path):
+    import subprocess
+    import qareed.providers.llamacpp as lc
+
+    def fake(out):
+        monkeypatch.setattr(lc.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, out, ""))
+        return lc._devices(tmp_path / "llama-server")
+
+    assert fake("Available devices:\n  CUDA0: NVIDIA GeForce RTX 4060 Laptop GPU (8188 MiB, 7600 MiB free)\n") == ["NVIDIA GeForce RTX 4060 Laptop GPU"]
+    assert fake("Available devices:\n  MTL0: Apple M2 Pro (21845 MiB, 21845 MiB free)\n") == ["Apple M2 Pro"]
+    assert fake("Available devices:\n  (none)\n") == []
+
+
+def test_serve_logs_downloads_every_ten_percent(caplog, monkeypatch):
+    import logging
+    from fastapi.testclient import TestClient
+    from qareed.providers.mock import Mock
+    from qareed.server.app import create_app
+
+    class Downloading(Mock):
+        def prepare(self, progress=None):
+            for done in range(0, 101, 5):
+                progress("model Qwen3.5-9B-Q4_K_M.gguf", done * 57_000_000, 5_700_000_000)
+            progress("loading model into memory", 0, None)
+
+    caplog.set_level(logging.INFO, logger="qareed")
+    p = Downloading()
+    monkeypatch.setattr("qareed.server.app.resolve", lambda name=None: p)
+    r = TestClient(create_app(p)).post("/api/generate", json={"request": "اكتب قصيدة عن الوطن على البحر الطويل", "verses": 6})
+    assert "event: done" in r.text
+    lines = [m for m in caplog.messages if m.startswith("downloading")]
+    assert len(lines) == 11 and lines[-1].endswith("(100%)")
+    assert any(m.startswith("poem requested") for m in caplog.messages) and any(m.startswith("poem done") for m in caplog.messages)

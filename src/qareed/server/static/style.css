@@ -60,6 +60,27 @@ textarea{min-height:96px;resize:vertical;line-height:1.7}
 .meta b{color:var(--ink);font-weight:600}
 .meta [lang=ar]{font-family:Amiri,serif;font-size:1.1em}
 .sample-tag{display:block;text-align:center;font-size:13px;color:var(--mute);margin:-2px 0 10px}
+.phase{display:flex;gap:12px;align-items:center;margin:-22px -24px 16px;padding:12px 24px;border-radius:16px 16px 0 0;font-size:14.5px;line-height:1.45;position:relative;overflow:hidden}
+.phase b{display:block;font-weight:600}
+.phase span:not(.dot){color:var(--mute)}
+.phase.working{background:var(--lapis);color:#fff}
+.phase.working span:not(.dot){color:#dfe4ff}
+.phase.working::after{content:"";position:absolute;left:-35%;bottom:0;height:3px;width:35%;background:#fff;opacity:.8;animation:sweep 1.6s ease-in-out infinite}
+.phase .dot{flex:none;width:11px;height:11px;border-radius:50%;background:#fff;animation:beat 1.1s ease-in-out infinite}
+.phase.final{background:var(--ok-bg);color:var(--ok)}
+.phase.final span{color:var(--ok)}
+.phase.failed{background:var(--red-bg);color:var(--red)}
+.phase.failed span{color:var(--red)}
+.phase.example{background:var(--chip)}
+@keyframes sweep{to{left:100%}}
+@keyframes beat{50%{transform:scale(.55);opacity:.5}}
+.sheet.working{border-color:var(--lapis-ink);border-style:dashed}
+.sheet.working h2{color:var(--mute)}
+.verse.fixing{background:light-dark(#eef1fb,#1f2540);border-radius:10px;animation:glow 1.4s ease-in-out infinite alternate}
+@keyframes glow{from{box-shadow:inset 0 0 0 2px transparent}to{box-shadow:inset 0 0 0 2px var(--lapis-ink)}}
+.vnote .w{color:var(--lapis-ink);font-weight:600}
+.scores-wait{margin:16px 0 0;padding-top:12px;border-top:2px dashed var(--line);color:var(--mute);font-size:14px;text-align:center}
+.note.gpu{color:var(--lapis-ink);font-weight:500}
 .verse{display:grid;grid-template-columns:2.2em minmax(0,1fr) minmax(0,1fr);gap:4px 22px;padding:12px 4px;border-bottom:1px solid var(--line);position:relative}
 .verse:last-child{border-bottom:0}
 .verse .num{font:600 16px/2.4 "IBM Plex Sans",sans-serif;color:var(--red);text-align:center}

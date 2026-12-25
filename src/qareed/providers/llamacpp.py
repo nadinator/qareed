@@ -17,6 +17,7 @@ import subprocess
 import tarfile
 import time
 import zipfile
+from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
@@ -26,7 +27,7 @@ from .base import Progress, Provider, ProviderError
 from .download import download
 from .openai_compat import chat
 
-RELEASE = "https://github.com/ggml-org/llama.cpp/releases/download/{tag}/llama-{tag}-bin-{suffix}"
+RELEASE_FILE = "https://github.com/ggml-org/llama.cpp/releases/download/{tag}/{name}"
 LATEST_API = "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest"
 
 
@@ -50,40 +51,60 @@ def _find_server(folder: Path) -> Path | None:
     return None
 
 
-def ensure_binary(progress: Progress | None = None) -> Path:
+# ---------------------------------------------------------------- runtimes: CPU by default, a GPU for local testing
+
+RUNTIME_LABEL = {"cpu": "CPU", "metal": "Apple GPU (Metal)", "cuda": "NVIDIA GPU (CUDA)", "vulkan": "GPU (Vulkan)"}
+
+
+@dataclass(frozen=True)
+class Runtime:
+    """One llama.cpp build. assets: release file names ({tag} filled in); the first holds llama-server, the
+    others (CUDA's libraries) are unpacked next to it. folder: suffix of its cache folder ("" = the CPU build)."""
+    name: str
+    assets: tuple
+    args: tuple
+    folder: str
+
+
+def gpu_requested() -> bool:
+    """QAREED_GPU=1, or --gpu on the command line: for testing on a laptop. Servers stay on the CPU."""
+    return os.environ.get("QAREED_GPU", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def has_nvidia() -> bool:
+    if shutil.which("nvidia-smi"):
+        return True
+    if platform.system() == "Windows":
+        return Path(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "nvidia-smi.exe").exists()
+    return Path("/proc/driver/nvidia/version").exists()
+
+
+def runtimes(gpu: bool | None = None) -> list[Runtime]:
+    """The builds to try, best first. Each GPU build falls back to the next one if it can't start."""
     suffix = platform_suffix()
     if not suffix:
-        raise ProviderError(
-            f"llama.cpp has no prebuilt CPU server for {platform.system()} {platform.machine()}. "
-            "Use Docker (docker compose up), or install Ollama and run with --provider ollama.")
-    if os.environ.get("QAREED_LLAMA_DIR"):              # a runtime baked into an image (see Dockerfile)
-        found = _find_server(Path(os.environ["QAREED_LLAMA_DIR"]))
-        if found:
-            return found
-    root = config.sub("llama.cpp")
-    for tag_dir in sorted(root.glob("b*"), reverse=True):
-        found = _find_server(tag_dir)
-        if found:
-            return found
-    tag = config.LLAMA_CPP_TAG
-    url = RELEASE.format(tag=tag, suffix=suffix)
-    archive = root / f"llama-{tag}-{suffix}"
-    try:
-        download(url, archive, "llama.cpp runtime", progress)
-    except ProviderError:
-        # the pinned release lacks this asset: take the newest release instead
-        try:
-            rel = httpx.get(LATEST_API, timeout=20, headers={"Accept": "application/vnd.github+json"}).json()
-            tag = rel["tag_name"]
-            asset = next(a for a in rel["assets"] if a["name"].endswith("bin-" + suffix))
-            archive = root / asset["name"]
-            download(asset["browser_download_url"], archive, "llama.cpp runtime", progress)
-        except (StopIteration, KeyError, httpx.HTTPError, ValueError) as e:
-            raise ProviderError(f"Could not download the llama.cpp runtime: {e}") from e
-    dest = root / tag
-    if dest.exists():
-        shutil.rmtree(dest)
-    dest.mkdir(parents=True)
+        return []
+    cpu = Runtime("cpu", (f"llama-{{tag}}-bin-{suffix}",), ("--device", "none"), "")
+    if not (gpu_requested() if gpu is None else gpu):
+        return [cpu]
+    system, arm = platform.system(), platform.machine().lower() in ("arm64", "aarch64")
+    if system == "Darwin":                       # the macOS build has Metal built in: same files, GPU allowed
+        return [Runtime("metal", cpu.assets, (), ""), cpu]
+    out = []
+    if has_nvidia() and not arm:
+        if system == "Windows":
+            out.append(Runtime("cuda", ("llama-{tag}-bin-win-cuda-12.4-x64.zip", "cudart-llama-bin-win-cuda-12.4-x64.zip"),
+                               (), "-cuda"))
+        elif system == "Linux":
+            out.append(Runtime("cuda", ("llama-{tag}-bin-ubuntu-cuda-12.8-x64.tar.gz",
+                                        "cudart-llama-{tag}-bin-ubuntu-cuda-12.8-x64.tar.gz"), (), "-cuda"))
+    arch = "arm64" if arm else "x64"
+    vulkan = f"llama-{{tag}}-bin-win-vulkan-{arch}.zip" if system == "Windows" else f"llama-{{tag}}-bin-ubuntu-vulkan-{arch}.tar.gz"
+    out += [Runtime("vulkan", (vulkan,), (), "-vulkan"), cpu]
+    return out
+
+
+def _extract(archive: Path, dest: Path) -> None:
     if archive.name.endswith(".zip"):
         with zipfile.ZipFile(archive) as z:
             z.extractall(dest)
@@ -91,14 +112,104 @@ def ensure_binary(progress: Progress | None = None) -> Path:
         with tarfile.open(archive) as t:
             t.extractall(dest, filter="data") if hasattr(tarfile, "data_filter") else t.extractall(dest)
     archive.unlink(missing_ok=True)
+
+
+def _cached_runtime(rt: Runtime) -> Path | None:
+    if not rt.folder and os.environ.get("QAREED_LLAMA_DIR"):      # a runtime baked into an image (see Dockerfile)
+        found = _find_server(Path(os.environ["QAREED_LLAMA_DIR"]))
+        if found:
+            return found
+    root = config.sub("llama.cpp")
+    for d in sorted(root.glob("b*"), reverse=True):
+        if (d.name.endswith(rt.folder) if rt.folder else "-" not in d.name) and d.is_dir():
+            found = _find_server(d)
+            if found:
+                return found
+    return None
+
+
+def ensure_runtime(rt: Runtime, progress: Progress | None = None) -> Path:
+    found = _cached_runtime(rt)
+    if found:
+        return found
+    root = config.sub("llama.cpp")
+    tag = config.LLAMA_CPP_TAG
+    what = "llama.cpp runtime" + ("" if rt.name == "cpu" else f" for the {RUNTIME_LABEL[rt.name]}")
+    first = rt.assets[0].format(tag=tag)
+    archive = root / first
+    try:
+        download(RELEASE_FILE.format(tag=tag, name=first), archive, what, progress)
+    except ProviderError:
+        if rt.name != "cpu":
+            raise
+        # the pinned release lacks this file: take the newest release instead
+        try:
+            rel = httpx.get(LATEST_API, timeout=20, headers={"Accept": "application/vnd.github+json"}).json()
+            tag = rel["tag_name"]
+            asset = next(a for a in rel["assets"] if a["name"].endswith(rt.assets[0].split("bin-")[-1]))
+            archive = root / asset["name"]
+            download(asset["browser_download_url"], archive, what, progress)
+        except (StopIteration, KeyError, httpx.HTTPError, ValueError) as e:
+            raise ProviderError(f"Could not download the llama.cpp runtime: {e}") from e
+    dest = root / f"{tag}{rt.folder}"
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.mkdir(parents=True)
+    _extract(archive, dest)
     server = _find_server(dest)
     if not server:
         raise ProviderError("The llama.cpp archive did not contain llama-server.")
+    for extra in rt.assets[1:]:                  # CUDA libraries: unpack, then move them next to llama-server
+        name = extra.format(tag=tag)
+        tmp = dest / "_extra"
+        download(RELEASE_FILE.format(tag=tag, name=name), root / name, what + " (libraries)", progress)
+        _extract(root / name, tmp)
+        for f in [f for f in tmp.rglob("*") if f.is_file()]:
+            shutil.move(str(f), str(server.parent / f.name))
+        shutil.rmtree(tmp, ignore_errors=True)
     if platform.system() != "Windows":
         for f in server.parent.iterdir():
             if f.is_file():
                 f.chmod(f.stat().st_mode | 0o111)
     return server
+
+
+def _env(server: Path) -> dict:
+    env = dict(os.environ)
+    for var in ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH"):     # the build's own libraries sit next to llama-server
+        env[var] = str(server.parent) + (os.pathsep + env[var] if env.get(var) else "")
+    return env
+
+
+def _devices(server: Path) -> list[str]:
+    """The GPUs this llama.cpp build can use, as llama-server lists them ("NVIDIA GeForce RTX 4060", "Apple M2")."""
+    try:
+        out = subprocess.run([str(server), "--list-devices"], capture_output=True, text=True, timeout=90,
+                             env=_env(server), creationflags=subprocess.CREATE_NO_WINDOW if platform.system() == "Windows" else 0)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    lines = (out.stdout + out.stderr).splitlines()
+    start = next((i for i, l in enumerate(lines) if "Available devices" in l), None)
+    if start is None:
+        return []
+    found = []
+    for l in lines[start + 1:]:
+        l = l.strip()
+        if not l or l == "(none)":
+            continue
+        if ":" in l:                                  # "Vulkan0: NVIDIA GeForce RTX 4060 (8188 MiB, 7800 MiB free)"
+            found.append(l.split(":", 1)[1].split(" (")[0].strip())
+    return found
+
+
+def ensure_binary(progress: Progress | None = None) -> Path:
+    """The CPU runtime (what servers use)."""
+    rts = runtimes(False)
+    if not rts:
+        raise ProviderError(
+            f"llama.cpp has no prebuilt CPU server for {platform.system()} {platform.machine()}. "
+            "Use Docker (docker compose up), or install Ollama and run with --provider ollama.")
+    return ensure_runtime(rts[0], progress)
 
 
 def _model_candidates(repo: str, quant: str) -> list[str]:
@@ -166,7 +277,8 @@ class LlamaCpp(Provider):
         self.proc: subprocess.Popen | None = None
         self.port: int | None = None
         self.model_path: Path | None = None
-        self.label = f"Local: {self.spec.title} {self.spec.quant} (llama.cpp)"
+        self.runtime: str | None = None
+        self.label = f"Local: {self.spec.title} {self.spec.quant} ({'GPU testing mode' if gpu_requested() else 'CPU'})"
 
     @property
     def base_url(self) -> str:
@@ -175,18 +287,35 @@ class LlamaCpp(Provider):
     def prepare(self, progress: Progress | None = None) -> None:
         if self.proc and self.proc.poll() is None:
             return
-        server = ensure_binary(progress)
-        self.model_path = ensure_model(progress, self.spec)
+        rts = runtimes()
+        if not rts:
+            ensure_binary(progress)                  # raises the "no prebuilt llama.cpp" error
+        errors: list[str] = []
+        for i, rt in enumerate(rts):
+            try:
+                server = ensure_runtime(rt, progress)
+                devices = [] if rt.name == "cpu" else _devices(server)
+                if rt.name != "cpu" and not devices:
+                    raise ProviderError("this build found no GPU it can use")
+                if self.model_path is None or not self.model_path.exists():
+                    self.model_path = ensure_model(progress, self.spec)
+                self._start(server, rt, progress, devices[0] if devices else None)
+                return
+            except ProviderError as e:
+                self.close()
+                errors.append(f"{RUNTIME_LABEL[rt.name]}: {e}")
+                if i + 1 < len(rts) and progress:
+                    progress(f"{RUNTIME_LABEL[rt.name]} did not start; trying {RUNTIME_LABEL[rts[i + 1].name]}", 0, None)
+        raise ProviderError("The local model could not start. " + " | ".join(errors))
+
+    def _start(self, server: Path, rt: Runtime, progress: Progress | None, device: str | None = None) -> None:
         for other in [p for p in _running if p is not self]:
             other.close()
         self.port = _free_port()
         log = config.sub("logs") / "llama-server.log"
         args = [str(server), "-m", str(self.model_path), "--host", "127.0.0.1", "--port", str(self.port),
-                "-c", str(config.CONTEXT), "-np", "1", "--jinja", "--reasoning-budget", "0"]
-        env = dict(os.environ)
-        libdir = str(server.parent)
-        for var in ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH"):
-            env[var] = libdir + (os.pathsep + env[var] if env.get(var) else "")
+                "-c", str(config.CONTEXT), "-np", "1", "--jinja", "--reasoning-budget", "0", *rt.args]
+        env = _env(server)
         flags = subprocess.CREATE_NO_WINDOW if platform.system() == "Windows" else 0
         self._log = open(log, "w", encoding="utf-8", errors="replace")
         self.proc = subprocess.Popen(args, stdout=self._log, stderr=subprocess.STDOUT, env=env, creationflags=flags)
@@ -203,6 +332,9 @@ class LlamaCpp(Provider):
                 if httpx.get(f"http://127.0.0.1:{self.port}/health", timeout=2).status_code == 200:
                     if progress:
                         progress("loading model into memory", 1, 1)
+                    self.runtime = rt.name
+                    where = RUNTIME_LABEL[rt.name] + (f": {device}" if device else "")
+                    self.label = f"Local: {self.spec.title} {self.spec.quant} ({where})"
                     return
             except httpx.HTTPError:
                 pass
@@ -237,9 +369,8 @@ def model_cached(spec: config.LocalModel | None = None) -> bool:
 
 
 def binary_cached() -> bool:
-    if os.environ.get("QAREED_LLAMA_DIR") and _find_server(Path(os.environ["QAREED_LLAMA_DIR"])):
-        return True
-    return any(_find_server(d) for d in config.sub("llama.cpp").glob("b*"))
+    rts = runtimes()
+    return bool(rts) and _cached_runtime(rts[0]) is not None
 
 
 def size_hint() -> str:

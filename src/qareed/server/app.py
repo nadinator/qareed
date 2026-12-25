@@ -11,6 +11,7 @@ from __future__ import annotations
 import collections
 import hmac
 import json
+import logging
 import os
 import queue
 import threading
@@ -27,6 +28,7 @@ from ..engine import BY_KEY, LETTER_NAMES, METERS, scan_poem, strip_marks
 from ..pipeline.compose import Options, compose, scan_dict
 from ..providers import ProviderError, available, resolve
 from ..providers.base import Provider
+from ..providers.llamacpp import gpu_requested
 
 
 class GenerateIn(BaseModel):
@@ -48,6 +50,13 @@ class ScanIn(BaseModel):
 
 
 
+log = logging.getLogger("qareed")      # one line per event worth knowing: requests, downloads, model start, results
+
+
+def _gb(n: float) -> str:
+    return f"{n / 1e9:.1f} GB"
+
+
 def meter_info(m) -> dict:
     f = m.forms[0]
     return {"key": m.key, "ar": m.ar, "feet": m.feet, "miftah": m.miftah, "forms": [x.name for x in m.forms],
@@ -67,10 +76,12 @@ def create_app(provider: Provider | None = None) -> FastAPI:
         for name in filter(None, (s.strip() for s in os.environ.get("QAREED_PRELOAD", "").split(","))):
             try:
                 p = resolve(name)
+                log.info("preloading %s", p.name)
                 with locks[getattr(p, "lock_key", p.name)]:
-                    p.prepare()
+                    p.prepare(lambda what, done, total: done == 0 and log.info("%s", what if what == "loading model into memory" else f"downloading {what}"))
+                log.info("model ready: %s", p.describe())
             except ProviderError as e:
-                print(f"qareed: could not preload {name}: {e}", flush=True)
+                log.warning("could not preload %s: %s", name, e)
 
     threading.Thread(target=preload, daemon=True).start()
 
@@ -98,6 +109,7 @@ def create_app(provider: Provider | None = None) -> FastAPI:
         p = resolve(default["name"]) if default["name"] else None
         return {"version": __version__, "provider": p.name if p else None, "label": p.describe() if p else None,
                 "needs_code": bool(code), "providers": available(), "letters": list(LETTER_NAMES),
+                "gpu": gpu_requested(),
                 "meters": [meter_info(m) for m in METERS], "sample": sample}
 
     @app.post("/api/scan")
@@ -136,23 +148,53 @@ def create_app(provider: Provider | None = None) -> FastAPI:
                 events.put((kind, d))
 
         def work():
+            t0 = time.time()
+            log.info("poem requested: model %s, %s", p.name, body.request[:60])
             try:
                 if locks[getattr(p, "lock_key", p.name)].locked():
+                    log.info("waiting: the model is busy with another poem")
                     events.put(("note", {"text": "The model is busy with another poem; yours starts when it finishes."}))
                 with locks[getattr(p, "lock_key", p.name)]:
-                    p.prepare(lambda what, done, total: events.put(("download", {"what": what, "done": done, "total": total})))
+                    last, logged = [0.0], {}
+
+                    def progress(what, done, total):      # at most a few updates a second, however fast the download
+                        now = time.time()
+                        if now - last[0] >= 0.4 or (total and done >= total) or done == 0:
+                            last[0] = now
+                            events.put(("download", {"what": what, "done": done, "total": total}))
+                        if what == "loading model into memory":
+                            if done == 0:
+                                log.info("loading %s into memory", p.name)
+                            return
+                        if "did not start" in what:
+                            log.info(what)
+                            return
+                        step = int(done * 10 / total) if total else -1   # log every 10%
+                        if logged.get(what) != step:
+                            logged[what] = step
+                            log.info("downloading %s: %s%s", what, _gb(done), f" of {_gb(total)} ({step * 10}%)" if total else "")
+
+                    was_running = getattr(p, "proc", None) is not None and p.proc.poll() is None
+                    p.prepare(progress)
+                    if not was_running and getattr(p, "local", False):
+                        log.info("model ready: %s", p.describe())
                     opts = Options(count=body.verses, critic=body.critic, blind=body.blind, rounds=body.rounds,
                                    example=body.example, style=body.style, meter=body.meter, rawi=body.rawi)
                     res = compose(body.request, p, opts, on_event)
                 r = res.to_dict()
                 _, hp = report.save(r)
                 r["report"] = hp.name
+                st = res.stats
+                log.info("poem done in %.0f s: %d of %d verses scan, %d of %d repairs kept", time.time() - t0,
+                         st["verse_ok"], st["verses"], st["repairs_accepted"], st["repairs_tried"])
                 events.put(("done", r))
             except Cancelled:
-                pass
+                log.info("poem stopped by the visitor after %.0f s", time.time() - t0)
             except ProviderError as e:
+                log.warning("poem failed: %s", e)
                 events.put(("error", {"message": str(e)}))
             except Exception as e:                 # report anything else to the page instead of hanging it
+                log.exception("poem failed")
                 events.put(("error", {"message": f"{type(e).__name__}: {e}"}))
             finally:
                 events.put(None)

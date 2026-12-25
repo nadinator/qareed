@@ -47,6 +47,10 @@ class Downloads:
         self.started = False
 
     def __call__(self, what: str, done: int, total: int | None):
+        if "did not start" in what:
+            self._stop()
+            console.print(Text("  ⎿ " + what, style=ui.DIM))
+            return
         if what == "loading model into memory":
             if done == 0:
                 self._stop()
@@ -71,9 +75,11 @@ class Downloads:
 def prepare(provider) -> None:
     if getattr(provider, "local", False):
         from .providers.llamacpp import binary_cached, model_cached
-        if not (binary_cached() and model_cached(provider.spec)):
+        if not model_cached(provider.spec):
             console.print(ui.step(True, f"First use of {provider.spec.title}: downloading it",
                                   f"(about {provider.spec.download_gb:g} GB, once; later runs work offline)"))
+        elif not binary_cached():
+            console.print(ui.step(True, "First run: downloading the llama.cpp runtime", "(once)"))
     d = Downloads()
     try:
         t = time.time()
@@ -269,7 +275,11 @@ def cmd_doctor():
     good = lambda b: Text("✓", style=ui.OK) if b else Text("·", style=ui.DIM)
     t.add_row(good(sys.version_info >= (3, 10)), f"Python {pf.python_version()} on {pf.system()} {pf.machine()}")
     t.add_row(good(bool(platform_suffix())), f"llama.cpp build for this machine: {platform_suffix() or 'none (use Docker or Ollama)'}")
+    from .providers.llamacpp import RUNTIME_LABEL, gpu_requested, has_nvidia, runtimes
     t.add_row(good(binary_cached()), "llama.cpp runtime downloaded")
+    t.add_row(Text("·", style=ui.DIM), "GPU testing mode: " + ("on (--gpu); tries " + ", then ".join(RUNTIME_LABEL[r.name] for r in runtimes())
+                                                                if gpu_requested() else "off (add --gpu to use this machine's GPU)")
+              + ("; NVIDIA GPU found" if has_nvidia() else ""))
     for m in config.LOCAL_MODELS:
         t.add_row(good(model_cached(m)), f"{m.title} downloaded ({m.repo} {m.quant}, {m.download_gb:g} GB)")
     if config.memory_gb():
@@ -407,6 +417,10 @@ def serve(port: int, provider_name: Optional[str], host: str = "127.0.0.1", open
             webbrowser.open(url)
         except Exception:
             pass
+    import logging
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(message)s", datefmt="%H:%M:%S", force=True)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("qareed").info("serving %s with %s%s", url, p.name, " (GPU testing mode)" if os.environ.get("QAREED_GPU") else "")
     try:
         uvicorn.run(create_app(p), host=host, port=port, log_level="warning")
     finally:
@@ -545,6 +559,9 @@ def interactive(provider: Optional[str] = typer.Option(None, "--provider", "-p")
 
 
 def main():
+    if "--gpu" in sys.argv[1:]:                      # testing on a laptop: let llama.cpp use the GPU (any command)
+        sys.argv.remove("--gpu")
+        os.environ["QAREED_GPU"] = "1"
     args = sys.argv[1:]
     if args[:1] == ["--version"]:
         print(__version__)

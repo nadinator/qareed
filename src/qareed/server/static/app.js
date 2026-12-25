@@ -84,41 +84,62 @@ function verseHTML(v, i, extra) {
   const fl = extra.flags && extra.flags[i];
   if (fl && fl.original && fl.original.flagged) notes.push(`<span class="e">${fl.original.exact ? "A half-verse matches a verse in the corpus" : "Very close to verses in the corpus"}</span>`);
   if (fl && fl.blind === false && v.ok) notes.push('<span class="e">Breaks the meter when vocalized again without being told the meter</span>');
-  const bad = !v.verse_ok;
-  return `<div class="verse${bad ? " bad" : ""}" data-i="${i}" dir="rtl"><span class="num" aria-label="Verse ${i + 1}">${i + 1}</span>` +
+  const bad = !v.verse_ok, fixing = extra.fixing === i;
+  if (fixing) notes.unshift('<span class="w">Being rewritten now…</span>');
+  return `<div class="verse${bad ? " bad" : ""}${fixing ? " fixing" : ""}" data-i="${i}" dir="rtl"><span class="num" aria-label="Verse ${i + 1}">${i + 1}</span>` +
     v.hemis.map((h, k) => `<div class="hemi ${k ? "a" : "s"}"><span class="txt" lang="ar">${esc(h.text)}</span><div class="feet">${h.feet.map(footHTML).join("")}</div></div>`).join("") +
     (notes.length ? `<div class="vnote">${notes.join("")}</div>` : "") + "</div>";
 }
 function scoreHTML(k, v, s, cls) { return `<div class="sc ${cls || ""}"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${s || ""}</div></div>`; }
 
+// The banner at the top of the sheet says what the sheet is showing: a draft still being worked on (it moves),
+// the final poem (static), a stopped run, or the prepared example.
+function phaseHTML() {
+  const p = state.phase;
+  if (!p) return "";
+  const dot = p.kind === "working" ? '<span class="dot" aria-hidden="true"></span>' : "";
+  return `<div class="phase ${p.kind}" role="status">${dot}<div><b>${esc(p.title)}</b><span>${esc(p.detail || "")}</span></div></div>`;
+}
+function setPhase(kind, title, detail) {
+  state.phase = { kind, title, detail };
+  const sheet = $("sheet"), el = sheet.querySelector(".phase");
+  if (el) el.outerHTML = phaseHTML(); else sheet.insertAdjacentHTML("afterbegin", phaseHTML());
+  sheet.classList.toggle("working", kind === "working");
+  $("copyBtn").disabled = kind === "working";
+}
 function renderSheet(title, scan, opt = {}) {
   const n = scan.verses.length, okN = scan.verses.filter(v => v.verse_ok).length;
   const rh = scan.rhyme;
-  let h = `<h2 lang="ar" dir="rtl">${esc(title || "قصيدة")}</h2>`;
-  if (opt.tag) h += `<span class="sample-tag">${esc(opt.tag)}</span>`;
+  const finished = opt.final || state.phase?.kind === "example";
+  let h = phaseHTML() + `<h2 lang="ar" dir="rtl">${esc(title || "قصيدة")}</h2>`;
   h += `<div class="meta"><span>Meter <b>${meterName(scan.meter, scan.meter_ar)}${formName(scan.form)}</b></span>` +
     (rh ? `<span>Rhyme <b>${letterName(rh.rawi)}</b>${rh.vowel && rh.vowel !== "?" ? ", with " + vowelName(rh.vowel) : ""}</span>` : "") +
     `<span>${plural(n, "verse")}</span></div>`;
-  h += scan.verses.map((v, i) => verseHTML(v, i, { rhyme: rh, repaired: opt.repaired, flags: opt.flags })).join("");
-  const sc = [];
-  const draftOk = opt.round0 ? opt.round0.verses.filter(v => v.verse_ok).length : null;
-  sc.push(scoreHTML("Meter", `${okN}/${n}`, draftOk != null && opt.final ? `${draftOk}/${n} in the draft` : "verses that scan", okN === n ? "good" : "badv"));
-  if (rh) sc.push(scoreHTML("Rhyme", pct(rh.consistency), "same letter and vowel", rh.consistency === 1 ? "good" : "badv"));
-  sc.push(scoreHTML("Vowel marks", pct(scan.coverage), "letters that carry one"));
-  if (opt.flags) {
-    const bl = opt.flags.filter(f => f.blind != null);
-    if (bl.length) sc.push(scoreHTML("Blind test", pct(bl.filter(f => f.blind).length / bl.length), "still scans when re-vocalized", bl.every(f => f.blind) ? "good" : ""));
-    const bad = opt.flags.filter(f => f.original && f.original.flagged).length;
-    sc.push(scoreHTML("Originality", bad ? `${bad} flagged` : "clean", "against 55,440 corpus verses", bad ? "badv" : "good"));
+  h += scan.verses.map((v, i) => verseHTML(v, i, { rhyme: rh, repaired: opt.repaired, flags: opt.flags, fixing: opt.fixing })).join("");
+  if (!finished) {
+    h += '<p class="scores-wait">The scores appear when the poem is finished.</p>';
+  } else {
+    const sc = [];
+    const draftOk = opt.round0 ? opt.round0.verses.filter(v => v.verse_ok).length : null;
+    sc.push(scoreHTML("Meter", `${okN}/${n}`, draftOk != null && opt.final ? `${draftOk}/${n} in the first draft` : "verses that scan", okN === n ? "good" : "badv"));
+    if (rh) sc.push(scoreHTML("Rhyme", pct(rh.consistency), "same letter and vowel", rh.consistency === 1 ? "good" : "badv"));
+    sc.push(scoreHTML("Vowel marks", pct(scan.coverage), "letters that carry one"));
+    if (opt.flags) {
+      const bl = opt.flags.filter(f => f.blind != null);
+      if (bl.length) sc.push(scoreHTML("Blind test", pct(bl.filter(f => f.blind).length / bl.length), "still scans when re-vocalized", bl.every(f => f.blind) ? "good" : ""));
+      const bad = opt.flags.filter(f => f.original && f.original.flagged).length;
+      sc.push(scoreHTML("Originality", bad ? `${bad} flagged` : "clean", "against 55,440 corpus verses", bad ? "badv" : "good"));
+    }
+    if (opt.critic && opt.critic.mean) sc.push(scoreHTML("Critic", opt.critic.mean.toFixed(1) + "/5", "meaning, imagery, coherence, language, originality"));
+    if (opt.timings && opt.timings.total) sc.push(scoreHTML("Time", secs(opt.timings.total), ["draft", "repair", "blind", "critic"].filter(k => opt.timings[k]).map(k => `${k} ${secs(opt.timings[k])}`).join(" · ")));
+    h += `<div class="scores">${sc.join("")}</div>`;
   }
-  if (opt.critic && opt.critic.mean) sc.push(scoreHTML("Critic", opt.critic.mean.toFixed(1) + "/5", "meaning, imagery, coherence, language, originality"));
-  if (opt.timings && opt.timings.total) sc.push(scoreHTML("Time", secs(opt.timings.total), ["draft", "repair", "blind", "critic"].filter(k => opt.timings[k]).map(k => `${k} ${secs(opt.timings[k])}`).join(" · ")));
-  h += `<div class="scores">${sc.join("")}</div>`;
   if (opt.critic && opt.critic.comment) {
     const c = opt.critic;
     h += `<div class="critic"><b>Critic:</b> ${esc(c.comment)}` + (c.errors && c.errors.length ? `<ul>${c.errors.map(e => `<li>${esc(e)}</li>`).join("")}</ul>` : "") + "</div>";
   }
   $("sheet").innerHTML = h;
+  $("sheet").classList.toggle("working", state.phase?.kind === "working");
   state.last = { title, verses: scan.verses.map(v => v.hemis.map(x => x.text)) };
   renderMeterCard(scan.meter);
 }
@@ -136,8 +157,9 @@ function renderDraft(text) {
   });
   if (!title && !verses.length) return;
   state.draftTitle = title;
-  $("sheet").innerHTML = `<h2 lang="ar" dir="rtl">${esc(title || "…")}</h2><span class="sample-tag">Draft, not scanned yet</span>` +
-    verses.map((v, i) => `<div class="verse pending" dir="rtl"><span class="num">${i + 1}</span><div class="hemi s"><span class="txt" lang="ar">${esc(v[0])}</span></div><div class="hemi a"><span class="txt" lang="ar">${esc(v[1])}</span></div></div>`).join("");
+  $("sheet").innerHTML = phaseHTML() + `<h2 lang="ar" dir="rtl">${esc(title || "…")}</h2>` +
+    verses.map((v, i) => `<div class="verse pending" dir="rtl"><span class="num">${i + 1}</span><div class="hemi s"><span class="txt" lang="ar">${esc(v[0])}</span></div><div class="hemi a"><span class="txt" lang="ar">${esc(v[1])}</span></div></div>`).join("") +
+    '<p class="scores-wait">Not checked yet: the meter is scanned when the draft is complete.</p>';
 }
 function renderMeterCard(key) {
   const m = key && state.meters[key];
@@ -189,7 +211,8 @@ function uiStep(label) {
   li.className = "run"; li.innerHTML = `<span>${esc(label)}…</span><span class="t"></span>`; steps.appendChild(li);
   const tick = setInterval(() => { li.querySelector(".t").textContent = secs((Date.now() - t0) / 1000); }, 1000);
   const end = (cls, text) => { clearInterval(tick); li.className = cls; li.querySelector("span").textContent = label + (text ? ": " + text : ""); li.querySelector(".t").textContent = secs((Date.now() - t0) / 1000); };
-  return { done: t => end("done", t), fail: t => end("fail", t), stop: () => clearInterval(tick) };
+  return { done: t => end("done", t), fail: t => end("fail", t), stop: () => clearInterval(tick),
+    set: text => { li.querySelector("span").textContent = text; } };
 }
 function localHints() {
   const p = state.providers.find(x => x.name === $("optProvider").value);
@@ -199,6 +222,15 @@ function localHints() {
   $("criticNote").textContent = local ? "Adds a minute or more with a model on this machine." : "";
   $("optEx").checked = true; $("optBlind").checked = true; $("optCritic").checked = !local;
   $("optRounds").value = "2";
+}
+
+const gb = n => (n / 1e9).toFixed(n < 1e10 ? 2 : 1);
+function downloadText(d) {
+  const name = String(d.what || "").replace(/^model\s+/, "").replace(/-(UD-)?Q\d_K_[A-Z]+\.gguf$/, "").replace(/\.gguf$/, "");
+  if (d.what === "loading model into memory") return "Loading the model into memory";
+  if (/did not start/.test(d.what)) return d.what;
+  const amount = d.total ? `${gb(d.done)} of ${gb(d.total)} GB (${Math.floor(d.done / d.total * 100)}%)` : `${gb(d.done)} GB`;
+  return `Downloading ${name} (first use only): ${amount}`;
 }
 
 $("composeForm").addEventListener("submit", async e => {
@@ -216,39 +248,57 @@ $("composeForm").addEventListener("submit", async e => {
   steps.innerHTML = "";
   state.abort = new AbortController();
   $("goBtn").disabled = true; $("stopBtn").hidden = false;
-  $("sheet").innerHTML = '<div class="empty">The model is writing the draft. On this server that takes about a minute.</div>';
-  let cur = null, scan = null, title = "", repaired = new Set();
+  $("sheet").innerHTML = "";
+  setPhase("working", "Writing the first draft", "This is not the poem yet: every verse is checked, and broken ones are rewritten.");
+  let cur = null, scan = null, title = "", repaired = new Set(), rounds = body.rounds, fixing = null;
   state.draftTitle = "";
   const step = label => { if (cur) cur.done(); cur = uiStep(label); };
+  const redraw = () => scan && renderSheet(title, scan, { repaired, round0: state.round0, fixing });
   try {
     await stream("api/generate", body, (ev, d) => {
       if (ev === "request") {
         const bits = [d.meter ? meterName(d.meter, d.meter_ar) : "meter: the model picks", d.rawi ? "rhyme " + letterName(d.rawi) : "rhyme: the model picks", plural(d.count, "verse")];
         const li = document.createElement("li"); li.className = "done"; li.innerHTML = `<span>Request read: ${bits.join(" · ")}</span>`; steps.appendChild(li);
+        if (d.settings) rounds = d.settings.rounds;
         if (d.meter) renderMeterCard(d.meter);
       } else if (ev === "download") {
         if (!cur || !cur.download) { step("Getting the model ready"); cur.download = true; }
+        cur.set(downloadText(d));
+        setPhase("working", "Getting the model ready", downloadText(d));
       } else if (ev === "stage") {
         step(d.label);
+        cur.base = d.label;
+        if (d.stage === "draft") setPhase("working", "Writing the first draft", "Verses appear as the model writes them. They are checked when the draft is complete.");
+        else if (d.stage === "repair") {
+          const r = (d.label.match(/round (\d+)/) || [])[1] || "1";
+          setPhase("working", `Draft: repair round ${r} of ${rounds}`, `${plural(d.verses.length, "verse")} broke the meter and ${d.verses.length === 1 ? "is" : "are"} being rewritten. Red verses are not final.`);
+        } else if (d.stage === "blind") setPhase("working", "Almost done: blind re-vocalization test", "The verses below will not change; one last check of their vowels.");
+        else if (d.stage === "critic") setPhase("working", "Almost done: asking the critic", "The verses below will not change.");
       } else if (ev === "draft_text") {
         renderDraft(d.text);
       } else if (ev === "scan") {
         scan = d.scan; state.round0 = d.scan;
-        const ok = scan.verses.filter(v => v.verse_ok).length;
-        if (cur) cur.done(`${ok} of ${scan.verses.length} verses scan`); cur = null;
+        const ok = scan.verses.filter(v => v.verse_ok).length, n = scan.verses.length;
+        if (cur) cur.done(`${ok} of ${n} verses scan`); cur = null;
         title = state.draftTitle || title;
-        renderSheet(title, scan, { repaired, round0: state.round0 });
+        setPhase("working", "First draft, checked", ok === n ? "Every verse scans. Running the last checks." :
+          rounds ? `${ok} of ${n} verses scan. The others go back to the model next.` : `${ok} of ${n} verses scan. Repairs are off, so this is close to final.`);
+        redraw();
       } else if (ev === "repair_start") {
-        document.querySelectorAll("#sheet .verse").forEach(el => el.classList.toggle("pending", +el.dataset.i === d.verse));
+        fixing = d.verse; redraw();
+        if (cur && cur.base) cur.set(`${cur.base}: verse ${d.verse + 1}…`);
       } else if (ev === "repair_done") {
         if (d.accepted) repaired.add(d.verse);
-        scan = d.scan; renderSheet(title, scan, { repaired, round0: state.round0 });
+        fixing = null; scan = d.scan; redraw();
       } else if (ev === "note") {
         const li = document.createElement("li"); li.innerHTML = `<span>${esc(d.text)}</span>`; steps.appendChild(li);
       } else if (ev === "done") {
         if (cur) cur.done(); cur = null;
+        const ok = d.scan.verses.filter(v => v.verse_ok).length, n = d.scan.verses.length;
+        state.phase = { kind: "final", title: "Final poem", detail: `Finished in ${secs(d.timings.total)} · ${ok} of ${n} verses scan` };
         const rep = new Set((d.repairs || []).filter(r => r.accepted).map(r => r.verse));
         renderSheet(d.title, d.scan, { repaired: rep, round0: state.round0, flags: d.flags, critic: d.critic, timings: d.timings, final: true });
+        $("copyBtn").disabled = false;
         const li = document.createElement("li"); li.className = "done"; li.innerHTML = `<span>Finished</span><span class="t">${secs(d.timings.total)}</span>`; steps.appendChild(li);
         const h = store.get("qareed.poems.v2", []); h.unshift({ at: Date.now(), request: body.request, title: d.title, verses: d.verses }); store.set("qareed.poems.v2", h.slice(0, 20));
       } else if (ev === "error") {
@@ -258,9 +308,12 @@ $("composeForm").addEventListener("submit", async e => {
   } catch (err) {
     const msg = err.name === "AbortError" ? "Stopped." : err.message;
     if (cur) cur.fail(msg); else uiStep("Stopped").fail(msg);
-    if (!scan) $("sheet").innerHTML = `<div class="empty err">${esc(msg)}</div>`;
+    if (scan) { fixing = null; state.phase = { kind: "failed", title: "Stopped before the poem was finished", detail: `${msg} The verses below are an unfinished draft.` }; redraw(); }
+    else { $("sheet").innerHTML = ""; setPhase("failed", "Stopped", msg); }
+    $("copyBtn").disabled = false;
   } finally {
     state.abort = null; $("goBtn").disabled = false; $("stopBtn").hidden = true;
+    $("sheet").classList.remove("working");
   }
 });
 $("stopBtn").addEventListener("click", () => state.abort && state.abort.abort());
@@ -358,12 +411,16 @@ addEventListener("hashchange", route);
     $("optProvider").addEventListener("change", note);
     note();
     $("goBtn").disabled = !state.providers.length;
+    if (info.gpu) $("gpuNote").hidden = false;
     if (info.needs_code && !loadCode()) $("codebox").hidden = false;
     localHints();
     renderMeters();
     const s = info.sample;
     const scan = await api("api/scan", { text: s.verses.map(v => v.join(" | ")).join("\n"), meter: s.meter });
-    if (!state.last) renderSheet(s.title, scan, { tag: "A prepared example for the first request, not generated in this session" });
+    if (!state.last) {
+      state.phase = { kind: "example", title: "Example", detail: "Prepared in advance for the first example request, not generated in this session." };
+      renderSheet(s.title, scan, {});
+    }
   } catch (e) {
     $("availNote").textContent = e.message;
     $("sheet").innerHTML = `<div class="empty err">${esc(e.message)}</div>`;
