@@ -8,6 +8,7 @@ Override with environment variables if you want:
   QAREED_LOCAL_MODELS    which local models to offer, e.g. "local,qwen-4b" (default: all that fit in memory)
   ANTHROPIC_API_KEY      enables the Claude provider       (QAREED_CLAUDE_MODEL, default claude-sonnet-5-5)
   OPENAI_API_KEY         enables an OpenAI-compatible API  (OPENAI_BASE_URL, QAREED_OPENAI_MODEL)
+  OPENROUTER_API_KEY     enables OpenRouter (QAREED_OPENROUTER_MODEL, default qwen/qwen3.6-35b-a3b)
   QAREED_OLLAMA_MODEL    model to use when a local Ollama server is running
 """
 from __future__ import annotations
@@ -80,4 +81,5 @@ def memory_gb() -> float | None:
 LLAMA_CPP_TAG = os.environ.get("QAREED_LLAMA_TAG", "b13572")     # llama.cpp release with Qwen3.5 support
 CLAUDE_MODEL = os.environ.get("QAREED_CLAUDE_MODEL", "claude-sonnet-5-5")
 OPENAI_MODEL = os.environ.get("QAREED_OPENAI_MODEL", "gpt-4o-mini")
+OPENROUTER_MODEL = os.environ.get("QAREED_OPENROUTER_MODEL", "qwen/qwen3.6-35b-a3b")
 CONTEXT = 4096

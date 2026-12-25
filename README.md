@@ -88,6 +88,31 @@ The local models are all open Qwen models run by llama.cpp. Only one is loaded a
 
 `QAREED_LOCAL_MODELS=local,qwen-4b` limits the menu to those models, for example on a public server. `./run.sh setup -p qwen-9b` downloads a model ahead of time.
 
+### The 35B model without a big machine
+
+`OPENROUTER_API_KEY=sk-or-...` adds an `openrouter` provider that calls Qwen3.6-35B-A3B through OpenRouter's API, with thinking turned off. A poem uses up to about 20,000 input and 2,000 output tokens, which at OpenRouter's listed $0.05 and $0.70 per million tokens is well under one cent. On the public server, add the key to `deploy/.env` and restart; `QAREED_PROVIDER=openrouter` makes it the default. `QAREED_OPENROUTER_MODEL` picks another model.
+
+### The 35B model on the server itself
+
+It needs about 32 GB of memory and a bigger disk. With the server from `deploy/`:
+
+```sh
+gcloud compute instances stop qareed-web --zone=me-central1-a
+gcloud compute instances set-machine-type qareed-web --zone=me-central1-a --machine-type=e2-highmem-4
+gcloud compute disks resize qareed-web --zone=me-central1-a --size=50GB
+gcloud compute instances start qareed-web --zone=me-central1-a
+```
+
+Then add to `deploy/.env` on the server:
+
+```sh
+QAREED_LOCAL_MODELS=local,qwen-35b
+QAREED_PROVIDER=qwen-35b
+QAREED_PRELOAD=qwen-35b
+```
+
+and run `sudo docker compose -f deploy/docker-compose.yml up -d`. The first start downloads 22 GB. On 4 vCPUs without a GPU, expect several minutes per poem.
+
 ## How it works
 
 ```

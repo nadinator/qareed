@@ -212,6 +212,10 @@ class LlamaCpp(Provider):
     def generate(self, prompt, system=None, temperature=0.7, max_tokens=1024, on_text=None, grammar=None):
         self.prepare()
         extra = {"chat_template_kwargs": {"enable_thinking": False}, "cache_prompt": True}
+        if temperature >= 0.5:
+            # Qwen's recommended sampling for non-thinking mode. Its presence_penalty of 1.5 is left out on
+            # purpose: vowel marks repeat in every word of vocalized Arabic, and a presence penalty punishes that.
+            extra.update(top_p=0.8, top_k=20, min_p=0.0)
         if grammar:
             extra["grammar"] = grammar
         return chat(self.base_url, "local", prompt, system, temperature, max_tokens, on_text, extra=extra)

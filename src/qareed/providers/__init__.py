@@ -44,6 +44,8 @@ def available() -> list[dict]:
         out.append({"name": m.name, "label": f"{m.title} (open model{'' if have else f', {m.download_gb:g} GB download'})",
                     "ready": bool(platform_suffix()) and fits, "note": note, "local": True, "downloaded": have,
                     "download_gb": m.download_gb})
+    out.append({"name": "openrouter", "label": f"{_openrouter_title()} via OpenRouter",
+                "ready": bool(os.environ.get("OPENROUTER_API_KEY")), "note": "set OPENROUTER_API_KEY to enable"})
     out.append({"name": "claude", "label": f"Claude ({config.CLAUDE_MODEL})", "ready": bool(os.environ.get("ANTHROPIC_API_KEY")),
                 "note": "set ANTHROPIC_API_KEY to enable"})
     out.append({"name": "openai", "label": f"OpenAI-compatible ({os.environ.get('OPENAI_BASE_URL', 'api.openai.com')})",
@@ -55,6 +57,11 @@ def available() -> list[dict]:
     return out
 
 
+def _openrouter_title() -> str:
+    m = config.OPENROUTER_MODEL.split("/")[-1]
+    return "Qwen" + m[4:].replace("-a3b", "-A3B").replace("b", "B") if m.startswith("qwen") else m
+
+
 def resolve(name: str | None = None) -> Provider:
     name = (name or os.environ.get("QAREED_PROVIDER") or "auto").lower()
     if name == "auto":
@@ -62,6 +69,8 @@ def resolve(name: str | None = None) -> Provider:
             name = "claude"
         elif os.environ.get("OPENAI_API_KEY"):
             name = "openai"
+        elif os.environ.get("OPENROUTER_API_KEY"):
+            name = "openrouter"
         elif platform_suffix() is None and ollama_models():
             name = "ollama"
         else:
@@ -85,6 +94,15 @@ def resolve(name: str | None = None) -> Provider:
             raise ProviderError("Set OPENAI_API_KEY (and OPENAI_BASE_URL for other services) to use this provider.")
         base = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1")
         p = OpenAICompatible(base, config.OPENAI_MODEL, key, f"OpenAI-compatible ({config.OPENAI_MODEL})")
+    elif name == "openrouter":
+        from .openai_compat import OpenAICompatible
+        key = os.environ.get("OPENROUTER_API_KEY")
+        if not key:
+            raise ProviderError("Set OPENROUTER_API_KEY to use OpenRouter.")
+        # Qwen3.6 thinks before answering unless told not to; for verse that only adds time and cost
+        p = OpenAICompatible("https://openrouter.ai/api/v1", config.OPENROUTER_MODEL, key,
+                             f"{_openrouter_title()} (OpenRouter API)", name="openrouter",
+                             extra={"reasoning": {"enabled": False}})
     elif name == "ollama":
         from .openai_compat import OpenAICompatible
         models = ollama_models()
@@ -97,7 +115,7 @@ def resolve(name: str | None = None) -> Provider:
         p = Mock()
     else:
         local = ", ".join(m.name for m in config.LOCAL_MODELS)
-        raise ProviderError(f"Unknown provider '{name}'. Choose auto, {local}, claude, openai, ollama or mock.")
+        raise ProviderError(f"Unknown provider '{name}'. Choose auto, {local}, openrouter, claude, openai, ollama or mock.")
     _cache[name] = p
     return p
 

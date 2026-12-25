@@ -9,7 +9,7 @@ services:
     restart: unless-stopped
     env_file: .env
     environment:
-      - QAREED_PRELOAD=local
+      - QAREED_PRELOAD=${QAREED_PRELOAD:-local}     # set in deploy/.env, e.g. qwen-35b
     volumes:
       - qareed-cache:/cache
       - qareed-results:/results

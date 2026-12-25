@@ -62,3 +62,14 @@ def test_starting_a_model_stops_the_other(monkeypatch, tmp_path):
     except Boom:
         pass
     assert closed == ["local"] and a not in _running
+
+
+def test_openrouter_turns_thinking_off(monkeypatch):
+    import qareed.providers as prov
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+    prov._cache.pop("openrouter", None)
+    p = resolve("openrouter")
+    assert p.base_url == "https://openrouter.ai/api/v1" and p.model == "qwen/qwen3.6-35b-a3b"
+    assert p.extra == {"reasoning": {"enabled": False}} and not getattr(p, "local", False)
+    assert next(a for a in available() if a["name"] == "openrouter")["ready"]

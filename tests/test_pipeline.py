@@ -93,9 +93,9 @@ def test_grammars_are_sent_and_local_defaults_are_light():
     events = []
     r = compose("اكتب قصيدة عن حب الوطن على البحر الطويل", Local(), Options(count=6), lambda k, d: events.append((k, d)))
     settings = next(d["settings"] for k, d in events if k == "request")
-    assert settings == {"rounds": 1, "k": 2, "blind": False, "critic": False, "example": False}
+    assert settings == {"rounds": 2, "k": 2, "blind": True, "critic": False, "example": True}
     assert seen[0][1] == prompts.grammar_poem(6) and "verse{6}" in seen[0][1]
-    assert "بيت قديم" not in r.draft and len(seen) == 1          # no example verse, no blind or critic calls
+    assert len(seen) == 2                                         # the draft and the blind test; no critic
 
 
 def test_english_request_and_overrides():
@@ -143,3 +143,33 @@ def test_word_ending_in_alif_wasla_does_not_crash():
 
     s = scan_poem([["هٌٍغُش ذُإوِْهًٍ ٱُ", "طَّيٍمضَُذً صَزإٍكٍرٰثةِْ ٱ"], GOOD[1]])
     assert len(s.verses) == 2
+
+
+def test_loops_and_copies_are_rejected():
+    from qareed.engine import EXAMPLES
+    from qareed.pipeline.compose import copies, is_degenerate
+
+    # what Qwen3.5-2B produced as "repairs" in a local run
+    assert parse_verse("أَنَا أَنَا أَنَا أَنَا أَنَا | أَنَا أَنَا أَنَا أَنَا أَنَا") is None
+    assert parse_verse("أَحَسَ بِلِحْ آبِ آبِ آبِ آبِ | أَحَسَ آبِ آبِ آبِ آبِ آبِ") is None
+    assert not is_degenerate(["يا لَيْلُ يا قَمَرُ يا نَجْمُ", "يا شَمْسُ يا بَدْرُ يا فَلَكُ"])   # particles may repeat
+    assert copies(["عَلَى قَدْرِ أَهْلِ العَزْمِ تَأْتِي العَزَائِمُ", "وَطَنِي"], EXAMPLES["taweel"])
+    assert not copies(GOOD[0], EXAMPLES["taweel"])
+
+
+def test_a_draft_that_copies_the_example_is_asked_again_without_it():
+    from qareed.engine import EXAMPLES
+
+    prompts_seen = []
+
+    def script(p):
+        prompts_seen.append(p)
+        if p.startswith("اشكل"):
+            return "\n".join(" | ".join(v) for v in GOOD)
+        if len(prompts_seen) == 1:                                 # first draft: the example, copied
+            return "العنوان: نسخ\n" + EXAMPLES["taweel"]
+        return "العنوان: الوطن\n" + "\n".join(" | ".join(v) for v in GOOD)
+
+    r = compose("اكتب قصيدة عن حب الوطن على البحر الطويل", Mock(script), Options(count=6, critic=False))
+    assert r.verses == [list(v) for v in GOOD]
+    assert "بيت قديم" in prompts_seen[0] and "بيت قديم" not in prompts_seen[1]

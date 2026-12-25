@@ -194,11 +194,11 @@ function uiStep(label) {
 function localHints() {
   const p = state.providers.find(x => x.name === $("optProvider").value);
   const local = !!(p && p.local);
-  $("exNote").textContent = local ? "Off by default here: small models tend to copy it." : "";
+  $("exNote").textContent = local ? "Small models sometimes copy it; copied verses are dropped." : "";
   $("blindNote").textContent = local ? "Adds a minute or more with a model on this machine." : "";
   $("criticNote").textContent = local ? "Adds a minute or more with a model on this machine." : "";
-  $("optEx").checked = !local; $("optBlind").checked = !local; $("optCritic").checked = !local;
-  $("optRounds").value = local ? "1" : "2";
+  $("optEx").checked = true; $("optBlind").checked = true; $("optCritic").checked = !local;
+  $("optRounds").value = "2";
 }
 
 $("composeForm").addEventListener("submit", async e => {
@@ -302,7 +302,7 @@ function renderMethod(d) {
     ${scoreHTML("Gold verses and meter keys", `${d.gold.pass}/${d.gold.total}`, "16 al-Ḥillī keys and 20 classical verses")}
   </div>
   <h3>The model on this server</h3>
-  <p>The site runs Qwen3.5-2B, an open model, on the server's own processor with llama.cpp, so nothing is sent to an outside AI service. A model this small writes about 6 to 10 tokens a second on two processor cores, and one fully vocalized verse is about 60 tokens, so a four-verse poem takes one to two minutes. Four settings keep it at that. A grammar makes the model answer in the exact verse format, with no explanations. Its instructions are short and name the meter without listing its feet, because a model this size copies the feet (or an example verse) instead of writing a poem; verses made of foot names are rejected and the draft is asked for again. Repairs are limited to one round of two candidates per broken verse. The blind test and critic are off unless you tick them. </p>
+  <p>The site runs Qwen3.5-2B, an open model, on the server's own processor with llama.cpp, so nothing is sent to an outside AI service. A model this small writes about 6 to 10 tokens a second on two processor cores, and one fully vocalized verse is about 60 tokens, so a four-verse poem takes one to two minutes. Four settings keep it at that. A grammar makes the model answer in the exact verse format, with no explanations. Its instructions are short and name the meter without listing its feet, because a model this size copies the feet (or an example verse) instead of writing a poem; verses made of foot names are rejected and the draft is asked for again. Repairs sample two candidates per broken verse, for two rounds, and the critic is off unless you tick it. Answers that loop on a word ("أَنَا أَنَا أَنَا") or copy the example verse are discarded. </p>
   <p>The model menu also offers bigger open Qwen models when the machine has the memory for them: Qwen3.5-4B (2.7 GB download, about 8 GB of memory), Qwen3.5-9B (5.7 GB, 12 GB) and Qwen3.6-35B-A3B (22 GB, 32 GB). The last is a mixture-of-experts model that uses about 3B of its 35B parameters for each token, so it runs much faster than its size suggests. Each is downloaded the first time it is chosen, and only one is loaded at a time. The 2B and 4B models get the short instructions; the 9B and 35B models get the full meter specification. A model through an API (Claude, OpenAI or Ollama) also works.</p>
   <h3>The prosody engine</h3>
   <p>It rewrites each half-verse in arudi writing, where what is pronounced is written: shadda doubles a letter, tanwīn adds a nūn, the connecting hamza (hamzat al-waṣl, ${ar("همزة الوصل")}) drops inside a line, the sun-letter lām assimilates, hidden long vowels are restored, the silent alif after the plural wāw is removed, and the last vowel of the verse is lengthened (ishbāʿ, ${ar("إشباع")}).</p>

@@ -28,14 +28,14 @@ Event = Callable[[str, dict], None]
 
 @dataclass
 class Options:
-    """None means: pick the default for the model. The local model runs on a CPU at roughly 6 to 10 tokens a
-    second, and one fully vocalized verse is about 60 tokens, so its defaults do less work."""
+    """None means: pick the default for the model. A local model on a CPU writes roughly 6 to 10 tokens a
+    second, and one fully vocalized verse is about 60 tokens, so it samples fewer repair candidates."""
     count: int | None = None          # verses; default: the request's count, else 4 locally and 6 with an API
-    rounds: int | None = None         # repair rounds over the broken verses: 1 locally, 2 with an API
+    rounds: int | None = None         # repair rounds over the broken verses (default 2)
     k: int | None = None              # candidates sampled per repair: 2 locally, 3 with an API
-    blind: bool | None = None         # blind re-vocalization test: off locally, on with an API
+    blind: bool | None = None         # blind re-vocalization test (default on)
     critic: bool | None = None        # model critique: off locally, on with an API
-    example: bool | None = None       # show a classical verse in the meter: off locally (small models copy it)
+    example: bool | None = None       # show a classical verse in the meter (default on; copies are discarded)
     temperature: float = 0.8
     style: str = "classic"
     meter: str | None = None          # overrides the meter named in the request
@@ -78,6 +78,31 @@ def _norm_word(w: str) -> str:
     return w[:-1] if w.endswith(("ٌ", "ً")) else w
 
 
+def is_degenerate(verse: list[str]) -> bool:
+    """True for the loops small models fall into: a word said three times, mostly repeated words, or
+    strings of one- and two-letter fragments ("أَنَا أَنَا أَنَا", "آبِ آبِ آبِ")."""
+    words = [_norm_word(w) for h in verse for w in h.split()]
+    if not words:
+        return True
+    counts = {w: words.count(w) for w in set(words)}
+    # particles may repeat on purpose (يا … يا … يا، ولا … ولا …); a longer word three times is a loop
+    if any(c >= 3 and len(w) >= 4 for w, c in counts.items()) or len(counts) / len(words) < 0.5:
+        return True
+    return sum(len(w) for w in words) / len(words) < 2.5
+
+
+def copies(verse: list[str], model_verse: str | None) -> bool:
+    """True when a verse repeats the classical example it was shown: a half-verse verbatim, or most words."""
+    if not model_verse:
+        return False
+    ref = [" ".join(_norm_word(w) for w in h.split()) for h in split_verse(model_verse)]
+    mine = [" ".join(_norm_word(w) for w in h.split()) for h in verse]
+    if any(h in ref for h in mine):
+        return True
+    rw, mw = set(" ".join(ref).split()), " ".join(mine).split()
+    return bool(mw) and sum(w in rw for w in mw) >= 0.6 * len(mw)
+
+
 def is_scaffold(verse: list[str]) -> bool:
     """True when most words of a verse are foot names or labels rather than words of a poem."""
     words = [_norm_word(w) for h in verse for w in h.split()]
@@ -93,7 +118,7 @@ def parse_verse(line: str) -> list[str] | None:
         return None
     if any(len(strip_marks(p).split()) < 2 or not _mostly_arabic(p) for p in parts):
         return None
-    if is_scaffold(parts):
+    if is_scaffold(parts) or is_degenerate(parts):
         return None
     return parts
 
@@ -120,7 +145,8 @@ def parse_poem(text: str) -> tuple[str, str | None, list[list[str]]]:
             verses.append(v)
         else:
             h = LINE_NOISE.sub("", line.replace("**", "")).strip()
-            if len(strip_marks(h).split()) >= 2 and _mostly_arabic(h) and ":" not in h[:12] and not is_scaffold([h]):
+            if (len(strip_marks(h).split()) >= 2 and _mostly_arabic(h) and ":" not in h[:12]
+                    and not is_scaffold([h]) and not is_degenerate([h])):
                 loose.append(h)
     if not verses and len(loose) >= 2:        # one hemistich per line, without separators: pair them up
         verses = [[loose[i], loose[i + 1]] for i in range(0, len(loose) - 1, 2)]
@@ -172,10 +198,10 @@ def compose(text: str, provider: Provider, opts: Options | None = None, on_event
         from dataclasses import replace
         q = replace(q, rawi=opts.rawi)
     critic_on = opts.critic if opts.critic is not None else not local
-    rounds = opts.rounds if opts.rounds is not None else (1 if local else 2)
+    rounds = opts.rounds if opts.rounds is not None else 2
     k = opts.k or (2 if local else 3)
-    blind_on = opts.blind if opts.blind is not None else not local
-    example = opts.example if opts.example is not None else not local
+    blind_on = opts.blind if opts.blind is not None else True
+    example = opts.example if opts.example is not None else True
     small = getattr(provider, "small", local)
     draft_prompt = prompts.draft_small if small else prompts.draft
     repair_prompt = prompts.repair_small if small else prompts.repair
@@ -188,16 +214,22 @@ def compose(text: str, provider: Provider, opts: Options | None = None, on_event
     emit("stage", {"stage": "draft", "label": "Writing the draft"})
     draft_text, title, verses = "", "", []
     for attempt in range(2):
-        draft_text = provider.generate(draft_prompt(q, count, example=example, style=opts.style), prompts.SYSTEM,
+        shown = example and attempt == 0                   # a model that copied the example doesn't see it again
+        draft_text = provider.generate(draft_prompt(q, count, example=shown, style=opts.style), prompts.SYSTEM,
                                        temperature=opts.temperature + 0.15 * attempt, max_tokens=180 * count + 200,
                                        on_text=lambda s: emit("draft_text", {"text": strip_think(s)}),
                                        grammar=prompts.grammar_poem(count, meter_line=not q.meter))
         title, said_meter, verses = parse_poem(draft_text)
+        model_verse = prompts.EXAMPLES.get(q.meter) if shown and q.meter else None
+        kept = [v for v in verses if not copies(v, model_verse)]
+        if model_verse and len(kept) < len(verses):
+            emit("note", {"text": f"Dropped {len(verses) - len(kept)} verse(s) copied from the example verse."})
+        verses = kept
         if verses:
             break
         if attempt == 0:
-            emit("note", {"text": "The model's answer was not a usable poem (for example, it listed the meter's "
-                                  "feet instead of writing verses); asking again."})
+            emit("note", {"text": "The model's answer was not a usable poem (for example, it repeated words, "
+                                  "listed the meter's feet or copied the example); asking again."})
     if not verses:
         raise ProviderError("The model did not write a usable poem twice in a row. Try again, or rephrase the request.")
     verses = verses[:count]

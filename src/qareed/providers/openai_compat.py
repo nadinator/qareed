@@ -45,8 +45,11 @@ class OpenAICompatible(Provider):
     name = "openai"
     needs_key = True
 
-    def __init__(self, base_url: str, model: str, api_key: str | None, label: str, name: str = "openai"):
+    def __init__(self, base_url: str, model: str, api_key: str | None, label: str, name: str = "openai",
+                 extra: dict | None = None):
         self.base_url, self.model, self.api_key, self.label, self.name = base_url, model, api_key, label, name
+        self.extra = extra or {}
 
     def generate(self, prompt, system=None, temperature=0.7, max_tokens=1024, on_text=None, grammar=None):
-        return chat(self.base_url, self.model, prompt, system, temperature, max_tokens, on_text, self.api_key)
+        return chat(self.base_url, self.model, prompt, system, temperature, max_tokens, on_text, self.api_key,
+                    extra=self.extra)
