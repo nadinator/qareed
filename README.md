@@ -40,6 +40,17 @@ docker compose up web                   # web interface on http://localhost:8765
 
 Each poem is saved to `./results/` as JSON plus a self-contained HTML page.
 
+### Putting the web interface online
+
+`deploy/` holds everything needed to serve the web interface publicly from one Linux server, with HTTPS:
+
+```sh
+git clone <this repository> && cd qareed
+sudo ./deploy/setup.sh        # installs Docker, asks for the domain, starts the site on the open Qwen model
+```
+
+It needs a server with 2 CPUs and 4 GB of memory or more, ports 80 and 443 open, and a DNS record pointing the domain at the server. The script prints a link with an access code in it. Visitors with that link can generate poems; without it, they can only use the scanning tab. Generation is capped at 60 poems an hour in total. The site uses the open Qwen model; to also offer Claude, run `sudo ANTHROPIC_API_KEY=... ./deploy/setup.sh`.
+
 ### Choosing the model
 
 | Provider | When it is used | Setup |

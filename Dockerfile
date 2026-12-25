@@ -1,6 +1,7 @@
 # docker compose run --rm qareed          interactive session
 # docker compose up web                   web interface on http://localhost:8765
-FROM python:3.12-slim
+# trixie (Debian 13): the llama.cpp Arm build needs a newer glibc than bookworm has
+FROM python:3.12-slim-trixie
 ENV PYTHONUNBUFFERED=1 PYTHONUTF8=1 QAREED_HOME=/cache QAREED_RESULTS=/results QAREED_NO_BROWSER=1 \
     QAREED_BIDI=convert TERM=xterm-256color COLORTERM=truecolor
 RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 ca-certificates && rm -rf /var/lib/apt/lists/*
