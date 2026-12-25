@@ -25,7 +25,7 @@ nav.tabs a[aria-current=page]{background:var(--bg);color:var(--ink)}
 .grid2{display:grid;grid-template-columns:minmax(0,380px) minmax(0,1fr);gap:28px;align-items:start}
 @media(max-width:900px){.grid2{grid-template-columns:minmax(0,1fr)}}
 label.f{display:block;font-weight:600;margin:0 0 6px}
-textarea,select,input[type=number],input[type=text]{width:100%;font-size:16px;border:1px solid var(--line);border-radius:10px;background:var(--panel);padding:10px 12px}
+textarea,select,input[type=number],input[type=text],input[type=password]{width:100%;font-size:16px;border:1px solid var(--line);border-radius:10px;background:var(--panel);padding:10px 12px}
 textarea{min-height:96px;resize:vertical;line-height:1.7}
 #req:dir(rtl){font:19px/1.7 "IBM Plex Sans Arabic",sans-serif}
 .hint{font-size:13.5px;color:var(--mute);margin:6px 0 0}
@@ -38,6 +38,8 @@ textarea{min-height:96px;resize:vertical;line-height:1.7}
 .checks label{display:flex;gap:8px;align-items:flex-start;min-height:32px;line-height:1.45;padding-top:4px}
 .checks input{width:20px;height:20px;flex:none;accent-color:var(--red);margin:0}
 .checks .sub{display:block;font-size:13px;color:var(--mute)}
+.keyrow{display:flex;gap:8px}.keyrow input{flex:1;min-width:0}.codebox .hint:last-child{margin-bottom:0}
+.hint.err{color:var(--red,#b3261e)}
 .codebox{margin:0 0 14px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--chip)}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .note{font-size:14px;color:var(--mute)}

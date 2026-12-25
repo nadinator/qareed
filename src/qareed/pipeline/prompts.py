@@ -38,6 +38,12 @@ def grammar_verses(count: int) -> str:
     return f'root ::= verse{{{count}}}\nverse ::= hemi " | " hemi "\\n"' + _WORDS
 
 
+def continue_poem(draft: str, so_far: list[str], missing: int) -> str:
+    """The draft instructions again, for the verses still missing from a poem."""
+    return (draft + "\n\nكُتب من هذه القصيدة حتى الآن:\n" + "\n".join(so_far)
+            + f"\n\nاكتب {missing} من الأبيات الجديدة فقط لتكملة القصيدة، على البحر نفسه والقافية نفسها، ولا تكرر ما سبق.")
+
+
 def grammar_verse() -> str:
     return 'root ::= hemi " | " hemi' + _WORDS
 

@@ -65,8 +65,14 @@ class Claude(Provider):
             with httpx.Client(timeout=httpx.Timeout(30, read=300), transport=self.transport) as c:
                 with c.stream("POST", API, json=body, headers=headers) as r:
                     if r.status_code != 200:
-                        detail = r.read().decode(errors="replace")[:300]
-                        msg = f"Anthropic API answered HTTP {r.status_code}: {detail}"
+                        detail = r.read().decode(errors="replace")
+                        try:
+                            detail = json.loads(detail)["error"]["message"]
+                        except (ValueError, KeyError, TypeError):
+                            pass
+                        if r.status_code == 401:
+                            raise ProviderError("Anthropic rejected the API key. Check that it was copied in full and is still active.")
+                        msg = f"Anthropic API answered HTTP {r.status_code}: {str(detail)[:300]}"
                         if r.status_code in RETRY:
                             raise _Retry(msg)
                         raise ProviderError(msg)

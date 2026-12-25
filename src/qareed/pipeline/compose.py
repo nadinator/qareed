@@ -27,11 +27,14 @@ from . import originality, prompts
 Event = Callable[[str, dict], None]
 
 
+DEFAULT_VERSES = 4
+
+
 @dataclass
 class Options:
     """None means: pick the default for the model. A local model on a CPU writes roughly 6 to 10 tokens a
     second, and one fully vocalized verse is about 60 tokens, so it samples fewer repair candidates."""
-    count: int | None = None          # verses; default: the request's count, else 4 locally and 6 with an API
+    count: int | None = None          # verses; default: the request's count, else DEFAULT_VERSES
     rounds: int | None = None         # repair rounds over the broken verses (default 2)
     k: int | None = None              # candidates sampled per repair: 2 locally, 3 with an API
     blind: bool | None = None         # blind re-vocalization test (default on)
@@ -102,6 +105,10 @@ def copies(verse: list[str], model_verse: str | None) -> bool:
         return True
     rw, mw = set(" ".join(ref).split()), " ".join(mine).split()
     return bool(mw) and sum(w in rw for w in mw) >= 0.6 * len(mw)
+
+
+def _plain(verse: list[str]) -> str:
+    return " | ".join(" ".join(_norm_word(w) for w in h.split()) for h in verse)
 
 
 def is_scaffold(verse: list[str]) -> bool:
@@ -192,7 +199,7 @@ def compose(text: str, provider: Provider, opts: Options | None = None, on_event
     timings: dict[str, float] = {}
     q = parse_request(text)
     local = getattr(provider, "local", False)
-    count = opts.count or q.count or (4 if local else 6)
+    count = opts.count or q.count or DEFAULT_VERSES
     count = max(1, min(count, 20))
     if opts.meter:
         q = _with_meter(q, opts.meter)
@@ -232,6 +239,25 @@ def compose(text: str, provider: Provider, opts: Options | None = None, on_event
         if attempt == 0:
             emit("note", {"text": "The model's answer was not a usable poem (for example, it repeated words, "
                                   "listed the meter's feet or copied the example); asking again."})
+    # Unusable verses were dropped above, which can leave a poem short: ask for the missing ones.
+    for attempt in range(3):
+        missing = count - len(verses)
+        if not verses or missing <= 0:
+            break
+        emit("note", {"text": f"{len(verses)} of {count} verses were usable; asking for {missing} more."})
+        so_far = [" | ".join(v) for v in verses]
+        head = "\n".join(([f"العنوان: {title}"] if title else []) + so_far)
+        ask = prompts.continue_poem(draft_prompt(q, missing, example=False, style=opts.style), so_far, missing)
+        more = provider.generate(ask, prompts.SYSTEM, temperature=opts.temperature + 0.1 * (attempt + 1),
+                                 max_tokens=180 * missing + 200, grammar=prompts.grammar_verses(missing),
+                                 on_text=lambda s: emit("draft_text", {"text": head + "\n" + strip_think(s)}))
+        seen = {_plain(v) for v in verses}
+        for v in parse_poem(more)[2]:
+            if _plain(v) not in seen and not copies(v, prompts.EXAMPLES.get(q.meter) if q.meter else None):
+                seen.add(_plain(v))
+                verses.append(v)
+    if 0 < len(verses) < count:
+        emit("note", {"text": f"The model only managed {len(verses)} usable verses of the {count} asked for."})
     if not verses:
         raise ProviderError("The model did not write a usable poem twice in a row. Try again, or rephrase the request.")
     verses = verses[:count]

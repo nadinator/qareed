@@ -14,7 +14,7 @@ run.bat                  # Windows (or .\run.ps1 in PowerShell)
 The first run creates a private `.venv` and installs Qareed into it. When you send the first request, it downloads two things into a cache folder, once:
 
 - the llama.cpp runtime for your OS (about 25 MB);
-- an open-weight model, Qwen3.5-2B in Q4_K_M quantization (about 1.3 GB).
+- an open-weight model, Qwen3.5-9B in Q4_K_M quantization (5.7 GB; needs 12 GB of memory).
 
 After that the local model runs on the CPU and generation works offline.
 
@@ -42,7 +42,7 @@ Each poem is saved to `./results/` as JSON plus a self-contained HTML page.
 
 ### Testing changes locally before deploying
 
-`./run.sh serve` (or `run.bat serve` on Windows) runs the same server and page as the public site, on http://127.0.0.1:8765, with the same Qwen3.5-2B model. The environment is installed in editable mode, so after editing anything under `src/` you only restart that command and reload the page. Useful checks:
+`./run.sh serve` (or `run.bat serve` on Windows) runs the same server and page as the public site, on http://127.0.0.1:8765, with the same Qwen3.5-9B model. The environment is installed in editable mode, so after editing anything under `src/` you only restart that command and reload the page. Useful checks:
 
 ```sh
 ./run.sh serve -p mock                 # the page with canned answers: instant, no model needed
@@ -64,7 +64,7 @@ docker compose up web                  # the exact container the server runs
 
 Before using a GPU build, Qareed asks it which GPUs it can see (`llama-server --list-devices`). If it sees none, or the build fails to start, Qareed falls back to the next build and finally to the CPU, and says so in the log. A model too big for the GPU's memory is split between GPU and CPU automatically. `qareed doctor --gpu` shows what would be tried. The NVIDIA builds need a recent NVIDIA driver; nothing else needs installing.
 
-On a 2-core server the local model writes roughly 6 to 10 tokens a second, and a fully vocalized verse is about 60 tokens, so a four-verse poem takes one to two minutes. A laptop is usually faster. With a local model, the defaults are two repair rounds with two candidates each, the example verse and the blind test on, and the critic off; the page's checkboxes change them. The local model also gets short instructions that name the meter but never list its feet: a 2B model given the feet (فَعُولُنْ مَفَاعِيلُنْ) writes them out instead of a poem, and verses made of foot names are rejected if it does anyway.
+A four-verse poem with two repair rounds and the blind test is about 1,500 tokens. With Qwen3.5-9B that took about two and a half minutes on an Apple laptop's CPU (with three rounds); `--gpu` is faster. With a local model, the defaults are four verses (or the number the request names), two repair rounds with two candidates each, the example verse and the blind test on, and the critic off. Unusable verses (loops, foot names, copies of the example) are dropped and asked for again until the poem has its full length.
 
 ### Putting the web interface online
 
@@ -75,37 +75,42 @@ git clone <this repository> && cd qareed
 sudo ./deploy/setup.sh        # installs Docker, asks for the domain, starts the site on the open Qwen model
 ```
 
-It needs a server with 2 CPUs and 4 GB of memory or more, ports 80 and 443 open, and a DNS record pointing the domain at the server. The script prints a link with an access code in it. Visitors with that link can generate poems; without it, they see the example poem and the reference pages but cannot generate. Generation is capped at 60 poems an hour in total. The site uses the open Qwen model; to also offer Claude, run `sudo ANTHROPIC_API_KEY=... ./deploy/setup.sh` (see "Claude: verses that scan" below).
+It is made for a server with 8 CPUs, 16 GB of memory or more and a 50 GB disk (on Google Cloud, `e2-standard-8`), with ports 80 and 443 open, and a DNS record pointing the domain at the server. The script prints a link with an access code in it. Visitors with that link can generate poems; without it, they see the example poem and the reference pages but cannot generate. Generation is capped at 60 poems an hour in total. The site uses the open Qwen model; visitors can also use Claude with their own API key, or you can pay for it yourself with `sudo ANTHROPIC_API_KEY=... ./deploy/setup.sh` (see "Claude: verses that scan" below).
 
 ### Choosing the model
 
 | Provider | When it is used | Setup |
 |---|---|---|
-| `local` | the default when no API key is set: Qwen3.5-2B | nothing; downloaded on first use |
-| `qwen-4b`, `qwen-9b`, `qwen-35b` | chosen in the menu or with `-p` | nothing; each is downloaded the first time it is chosen |
-| `claude-opus`, `claude`, `claude-haiku` | `ANTHROPIC_API_KEY` is set: Claude Opus 5.5, Sonnet 5.5, Haiku 5.5 | the key (see below) |
+| `local` | the default when no API key is set: Qwen3.5-9B (`qwen-9b`) | nothing; downloaded on first use |
+| `qwen-27b-compact`, `qwen-35b-compact`, `qwen-27b`, `qwen-35b` | chosen in the menu or with `-p` | nothing; each is downloaded the first time it is chosen |
+| `claude-opus`, `claude`, `claude-haiku` | chosen in the menu or with `-p`: Claude Opus 5.5, Sonnet 5.5, Haiku 5.5 | an Anthropic API key, yours or the visitor's (see below) |
 | `openai` | `OPENAI_API_KEY` is set (any OpenAI-compatible API via `OPENAI_BASE_URL`) | the key |
 | `ollama` | an Ollama server is running locally | `QAREED_OLLAMA_MODEL`, optional |
 | `mock` | tests and offline demos: canned verses | nothing |
 
-To choose a provider, pass `-p`/`--provider`, set `QAREED_PROVIDER`, or type `/provider` in the session. The 2B local model is the weakest of these, and the repair loop exists to make up for that. Every other setting is listed in `src/qareed/config.py`.
+To choose a provider, pass `-p`/`--provider`, set `QAREED_PROVIDER`, or type `/provider` in the session. Every other setting is listed in `src/qareed/config.py`.
 
 The local models are all open Qwen models run by llama.cpp. Only one is loaded at a time, and the menu offers a model only if the machine has the memory it needs. Picking one in the web page downloads nothing by itself: the first poem with it does. The server checks the cache folder (`~/.cache/qareed/models`, `%LOCALAPPDATA%\qareed\models` on Windows, the `qareed-cache` volume in Docker), asks Hugging Face for the repository's file list, picks the file for the model's quantization, and downloads it with resume and retries while the page and the terminal show progress. Later poems load it from the cache. Delete a file there to remove a model.
 
 | Provider | Model | Download | Memory | Notes |
 |---|---|---|---|---|
-| `local` | Qwen3.5-2B | 1.3 GB | 4 GB | the default; short instructions |
-| `qwen-4b` | Qwen3.5-4B | 2.7 GB | 8 GB | about twice as slow as 2B on a CPU; short instructions |
-| `qwen-9b` | Qwen3.5-9B | 5.7 GB | 12 GB | full meter specification in the instructions |
-| `qwen-35b` | Qwen3.6-35B-A3B | 22.1 GB | 32 GB | mixture of experts: about 3B of its 35B parameters work on each token, so it is much faster than its size suggests |
+| `qwen-9b` (`local`) | Qwen3.5-9B | 5.7 GB | 12 GB | the default |
+| `qwen-27b-compact` | Qwen3.8-27B, 3-bit | 10.9 GB | 18 GB | newest and densest; slow without a GPU |
+| `qwen-35b-compact` | Qwen3.6-35B-A3B, 2-bit | 12.3 GB | 18 GB | mixture of experts: about 3B of its 35B parameters work on each token, so it is much faster than its size suggests |
+| `qwen-27b` | Qwen3.8-27B, 4-bit | 16.6 GB | 24 GB | needs a GPU to be usable |
+| `qwen-35b` | Qwen3.6-35B-A3B, 4-bit | 22.1 GB | 32 GB | the best fit for a big server without a GPU |
 
-`QAREED_LOCAL_MODELS=local,qwen-4b` limits the menu to those models, for example on a public server. `./run.sh setup -p qwen-9b` downloads a model ahead of time.
+"Compact" files are the same models squeezed further, so an 18 GB machine can run them; some quality is lost. On an 18 GB Mac, run them with `--gpu` and close other big apps. macOS lets the GPU use only part of the memory, and llama.cpp puts whatever doesn't fit on the CPU.
+
+`qwen-2b` and `qwen-4b` still work with `-p`, but their poems are poor, so the menu shows one only when the machine can't run Qwen3.5-9B.
+
+`QAREED_LOCAL_MODELS=local,qwen-35b` limits the menu to those models, for example on a public server. `./run.sh setup -p qwen-35b-compact` downloads a model ahead of time.
 
 ### Claude: verses that scan
 
 The open models up to Qwen3.5-9B write Arabic that reads like verse but rarely keeps the meter: in testing, 0 of 4 verses scanned even after three repair rounds. A model has to place every short and long syllable, and small models cannot. Claude can. Four al-Ṭawīl verses on the default request, written by Claude Opus 5.5, scanned 4 of 4 with one rhyme throughout.
 
-With `ANTHROPIC_API_KEY` set, the menu offers three Claude models:
+The menu always offers three Claude models. If the server has no `ANTHROPIC_API_KEY`, picking one opens a field for the visitor's own key, and the poems are billed to that visitor's Anthropic account. The key travels with each request, is used for that poem only, and is never cached, logged or saved on the server. The browser tab remembers it until the tab is closed or the visitor presses Forget. Visitors still need the site's access code. On the command line, `./run.sh write -p claude` asks for the key without showing it. Set `ANTHROPIC_API_KEY` on the server only if you want to pay for visitors' poems yourself; the key field then disappears.
 
 | Provider | Model | Price per million tokens (input / output) | Estimated cost of a 4-verse poem |
 |---|---|---|---|
@@ -115,24 +120,24 @@ With `ANTHROPIC_API_KEY` set, the menu offers three Claude models:
 
 Claude 5.5 models think before they answer, and thinking is billed as output, so output is most of the cost. The low estimate is a draft that scans at once (3 calls: draft, blind test, critic). The high one is a draft where every verse needs both repair rounds (27 calls). The real figure is printed in the terminal log after each poem and shown on the page as "API cost". `QAREED_CLAUDE_EFFORT=low` (or `medium`, `high`) trades thinking depth for cost; unset, each model uses its own default. The three repair candidates for a verse are requested at the same time, so a poem takes about as long as a few calls in a row, typically one to two minutes.
 
-To cap the bill, buy prepaid credits in the Claude Console (the minimum is $5) and leave auto-reload off: when the credits run out, the API stops answering and Qareed shows the error. Nothing is charged beyond the balance. On the public server, add the key to `deploy/.env` (`ANTHROPIC_API_KEY=sk-ant-...`, and `QAREED_PROVIDER=claude` to make it the default) and run `sudo docker compose -f deploy/docker-compose.yml up -d`. `QAREED_MAX_PER_HOUR` limits poems per hour for all visitors together.
+To cap the bill, buy prepaid credits in the Claude Console (the minimum is $5) and leave auto-reload off: when the credits run out, the API stops answering and Qareed shows the error. Nothing is charged beyond the balance. To pay for it yourself on the public server, add the key to `deploy/.env` (`ANTHROPIC_API_KEY=sk-ant-...`, and `QAREED_PROVIDER=claude` to make it the default) and run `sudo docker compose -f deploy/docker-compose.yml up -d`. `QAREED_MAX_PER_HOUR` limits poems per hour for all visitors together.
 
 ### The 35B model without a big machine
 
-`OPENROUTER_API_KEY=sk-or-...` adds an `openrouter` provider that calls Qwen3.6-35B-A3B through OpenRouter's API, with thinking turned off. A poem uses up to about 20,000 input and 2,000 output tokens, which at OpenRouter's listed $0.05 and $0.70 per million tokens is well under one cent. On the public server, add the key to `deploy/.env` and restart; `QAREED_PROVIDER=openrouter` makes it the default. `QAREED_OPENROUTER_MODEL` picks another model.
+`OPENROUTER_API_KEY=sk-or-...` adds two providers that call the full-size models through OpenRouter's API, with thinking turned off: `openrouter` (Qwen3.6-35B-A3B) and `openrouter-27b` (Qwen3.8-27B). It is the quickest way to see what a bigger model writes before paying for a bigger server. With the 35B model, a poem uses up to about 20,000 input and 2,000 output tokens, which at OpenRouter's listed $0.05 and $0.70 per million tokens is well under one cent. On the public server, add the key to `deploy/.env` and restart; `QAREED_PROVIDER=openrouter` makes it the default. `QAREED_OPENROUTER_MODEL` replaces the 35B model with another one.
 
-### The 35B model on the server itself
+### Resizing the Google Cloud server
 
-It needs about 32 GB of memory and a bigger disk. With the server from `deploy/`:
+Qwen3.5-9B needs more than the original `e2-standard-2`. `e2-standard-8` (8 vCPUs, 32 GB) runs it, and also has the memory for Qwen3.6-35B-A3B. From your own computer or Cloud Shell:
 
 ```sh
 gcloud compute instances stop qareed-web --zone=me-central1-a
-gcloud compute instances set-machine-type qareed-web --zone=me-central1-a --machine-type=e2-highmem-4
+gcloud compute instances set-machine-type qareed-web --zone=me-central1-a --machine-type=e2-standard-8
 gcloud compute disks resize qareed-web --zone=me-central1-a --size=50GB
 gcloud compute instances start qareed-web --zone=me-central1-a
 ```
 
-Then add to `deploy/.env` on the server:
+A disk can grow but not shrink. To use Qwen3.6-35B-A3B instead of the 9B model, add to `deploy/.env` on the server:
 
 ```sh
 QAREED_LOCAL_MODELS=local,qwen-35b
@@ -140,7 +145,7 @@ QAREED_PROVIDER=qwen-35b
 QAREED_PRELOAD=qwen-35b
 ```
 
-and run `sudo docker compose -f deploy/docker-compose.yml up -d`. The first start downloads 22 GB. On 4 vCPUs without a GPU, expect several minutes per poem.
+and run `sudo docker compose -f deploy/docker-compose.yml up -d`. The first start downloads 22 GB. Without a GPU, expect several minutes per poem with either model.
 
 ## How it works
 
@@ -215,4 +220,4 @@ Run the tests with `.venv/bin/pytest` once `./run.sh` has set up the environment
 
 - **Arabic in the terminal.** Most terminals print Arabic left to right, with the letters unjoined. Qareed therefore shapes and reorders each line itself. In terminals that handle bidirectional text natively, it prints the text unchanged: macOS Terminal, Konsole, and the GNOME/VTE terminals. If the text looks reversed, set `QAREED_BIDI=native` or `QAREED_BIDI=convert`. The HTML report and the web interface always render Arabic correctly.
 - **Intel Macs.** llama.cpp publishes no prebuilt CPU server for Intel Macs, so `local` is unavailable there. Use Docker, Ollama (`-p ollama`), or an API key instead.
-- **Speed.** Expect roughly one to three minutes per poem with the 2B model on a laptop CPU (an estimate), mostly spent on repairs. `/verses 3` and `--no-blind` make it faster.
+- **Speed.** Most of the time goes to repairs. Fewer verses (`/verses 3`) and `--no-blind` make a poem faster.

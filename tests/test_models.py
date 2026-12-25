@@ -5,36 +5,47 @@ from qareed.providers import available, local_models, resolve
 from qareed.providers.llamacpp import LlamaCpp, _cached_file, _running
 
 
-def test_catalogue_and_aliases():
-    names = [m.name for m in config.LOCAL_MODELS]
-    assert names == ["local", "qwen-4b", "qwen-9b", "qwen-35b"]
+def test_local_means_9b_where_it_fits(monkeypatch):
+    for mem, want in ((None, "qwen-9b"), (18.0, "qwen-9b"), (31.3, "qwen-9b"), (7.75, "qwen-4b"), (3.8, "qwen-2b"), (1.0, "qwen-2b")):
+        monkeypatch.setattr(config, "memory_gb", lambda m=mem: m)
+        assert resolve("local").name == want
     p = resolve("qwen-9b")
     assert isinstance(p, LlamaCpp) and p.spec.title == "Qwen3.5-9B" and p.local and not p.small
-    assert resolve("qwen-2b") is resolve("local") and resolve("local").small
-    assert resolve("qwen-35b").spec.quant == "UD-Q4_K_M"
+    assert resolve("qwen-2b").small and resolve("qwen-35b").spec.quant == "UD-Q4_K_M"
 
 
-def test_memory_filter_and_env_restriction(monkeypatch):
-    monkeypatch.setattr(config, "memory_gb", lambda: 8.3)
-    ready = {a["name"]: a["ready"] for a in available() if a.get("local")}
-    assert ready["local"] and ready["qwen-4b"] and not ready["qwen-9b"] and not ready["qwen-35b"]
-    note = next(a["note"] for a in available() if a["name"] == "qwen-35b")
-    assert "32 GB" in note
-    monkeypatch.setenv("QAREED_LOCAL_MODELS", "local,qwen-9b")
-    assert [m.name for m in local_models()] == ["local", "qwen-9b"]
+def _menu():
+    return [a["name"] for a in available() if a.get("local") and a["ready"]]
+
+
+def test_menu_by_memory(monkeypatch):
+    at = lambda gb: monkeypatch.setattr(config, "memory_gb", lambda: gb)
+    at(18.0)
+    assert _menu() == ["qwen-9b", "qwen-27b-compact", "qwen-35b-compact"]           # an 18 GB Mac
+    at(16.0)
+    assert _menu() == ["qwen-9b"]
+    at(31.3)
+    assert "qwen-35b" in _menu() and "qwen-2b" not in _menu() and "qwen-4b" not in _menu()
+    at(7.75)
+    assert _menu() == ["qwen-4b"]                                                  # nothing better fits
+    assert "32 GB" in next(a["note"] for a in available() if a["name"] == "qwen-35b")
+    monkeypatch.setenv("QAREED_LOCAL_MODELS", "local,qwen-35b")
+    at(31.3)
+    assert [m.name for m in local_models()] == ["qwen-9b", "qwen-35b"]
 
 
 def test_cache_lookup_never_mixes_models(tmp_path, monkeypatch):
     monkeypatch.setenv("QAREED_HOME", str(tmp_path))
     models = tmp_path / "models"
     models.mkdir()
-    for f in ("Qwen3.5-2B-Q4_K_M.gguf", "Qwen3.5-9B-Q4_K_M.gguf", "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf"):
+    for f in ("Qwen3.5-2B-Q4_K_M.gguf", "Qwen3.5-9B-Q4_K_M.gguf", "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf", "Qwen3.8-27B-UD-IQ3_XXS.gguf"):
         (models / f).write_bytes(b"x")
     by = config.LOCAL_BY_NAME
-    assert _cached_file(by["local"]).name == "Qwen3.5-2B-Q4_K_M.gguf"
+    assert _cached_file(by["qwen-2b"]).name == "Qwen3.5-2B-Q4_K_M.gguf"
     assert _cached_file(by["qwen-9b"]).name == "Qwen3.5-9B-Q4_K_M.gguf"
     assert _cached_file(by["qwen-35b"]).name == "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf"
-    assert _cached_file(by["qwen-4b"]) is None
+    assert _cached_file(by["qwen-27b-compact"]).name == "Qwen3.8-27B-UD-IQ3_XXS.gguf"
+    assert _cached_file(by["qwen-4b"]) is None and _cached_file(by["qwen-27b"]) is None and _cached_file(by["qwen-35b-compact"]) is None
 
 
 def test_starting_a_model_stops_the_other(monkeypatch, tmp_path):
@@ -46,7 +57,7 @@ def test_starting_a_model_stops_the_other(monkeypatch, tmp_path):
             if self in _running:
                 _running.remove(self)
 
-    a, b = Fake(config.LOCAL_BY_NAME["local"]), Fake(config.LOCAL_BY_NAME["qwen-4b"])
+    a, b = Fake(config.LOCAL_BY_NAME["qwen-2b"]), Fake(config.LOCAL_BY_NAME["qwen-4b"])
     _running.append(a)
     monkeypatch.setattr("qareed.providers.llamacpp.ensure_binary", lambda progress=None: tmp_path / "llama-server")
     monkeypatch.setattr("qareed.providers.llamacpp.ensure_model", lambda progress=None, spec=None: tmp_path / "m.gguf")
@@ -62,7 +73,7 @@ def test_starting_a_model_stops_the_other(monkeypatch, tmp_path):
         b.prepare()
     except Boom:
         pass
-    assert closed == ["local"] and a not in _running
+    assert closed == ["qwen-2b"] and a not in _running
 
 
 def test_openrouter_turns_thinking_off(monkeypatch):
@@ -74,6 +85,8 @@ def test_openrouter_turns_thinking_off(monkeypatch):
     assert p.base_url == "https://openrouter.ai/api/v1" and p.model == "qwen/qwen3.6-35b-a3b"
     assert p.extra == {"reasoning": {"enabled": False}} and not getattr(p, "local", False)
     assert next(a for a in available() if a["name"] == "openrouter")["ready"]
+    big = resolve("openrouter-27b")
+    assert big.model == "qwen/qwen3.8-27b" and big is not p and "Qwen3.8-27B" in big.describe()
 
 
 def test_gpu_runtimes_per_platform(monkeypatch):

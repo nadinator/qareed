@@ -21,12 +21,12 @@ from importlib import resources
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr
 
 from .. import __version__, report
 from ..engine import BY_KEY, LETTER_NAMES, METERS, scan_poem, strip_marks
 from ..pipeline.compose import Options, compose, scan_dict
-from ..providers import ProviderError, available, resolve
+from ..providers import ProviderError, available, claude_with_key, resolve
 from ..providers.base import Provider
 from ..providers.llamacpp import gpu_requested
 
@@ -42,6 +42,9 @@ class GenerateIn(BaseModel):
     example: bool | None = None
     blind: bool | None = None
     critic: bool | None = None
+    # The visitor's own Anthropic key, for the Claude models. Used for this poem only: it is never cached,
+    # logged or written to the report, and SecretStr keeps it out of printed objects.
+    api_key: SecretStr | None = Field(default=None, max_length=400)
 
 
 class ScanIn(BaseModel):
@@ -145,13 +148,21 @@ def create_app(provider: Provider | None = None) -> FastAPI:
             raise HTTPException(400, f"unknown meter {body.meter}")
         if body.rawi and body.rawi not in LETTER_NAMES:
             raise HTTPException(400, f"unknown rhyme letter {body.rawi}")
-        if body.provider and body.provider not in {a["name"] for a in available() if a["ready"]}:
+        offered = {a["name"]: a for a in available()}
+        chosen = offered.get(body.provider) if body.provider else None
+        own_key = body.api_key.get_secret_value().strip() if body.api_key else ""
+        use_own = bool(own_key and chosen and chosen.get("own_key"))
+        if body.provider and not use_own and not (chosen and chosen["ready"]):
+            if chosen and chosen.get("own_key"):
+                raise HTTPException(400, "enter your Anthropic API key to use this model")
             raise HTTPException(400, f"the model '{body.provider}' is not offered on this server")
         check_access(x_access_code)
         try:
-            p = resolve(body.provider or default["name"])
+            p = claude_with_key(body.provider, own_key) if use_own else resolve(body.provider or default["name"])
         except ProviderError as e:
             raise HTTPException(400, str(e))
+        # poems on a shared model queue up; a visitor's own key has its own limits, so it waits for nobody
+        lock = threading.Lock() if use_own else locks[getattr(p, "lock_key", p.name)]
         events: queue.Queue = queue.Queue()
         cancelled = threading.Event()          # set when the visitor stops or leaves; the poem then stops too
 
@@ -166,12 +177,12 @@ def create_app(provider: Provider | None = None) -> FastAPI:
 
         def work():
             t0 = time.time()
-            log.info("poem requested: model %s, %s", p.name, body.request[:60])
+            log.info("poem requested: model %s%s, %s", p.name, " (visitor's key)" if use_own else "", body.request[:60])
             try:
-                if locks[getattr(p, "lock_key", p.name)].locked():
+                if lock.locked():
                     log.info("waiting: the model is busy with another poem")
                     events.put(("note", {"text": "The model is busy with another poem; yours starts when it finishes."}))
-                with locks[getattr(p, "lock_key", p.name)]:
+                with lock:
                     last, logged = [0.0], {}
 
                     def progress(what, done, total):      # at most a few updates a second, however fast the download

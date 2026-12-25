@@ -1,7 +1,7 @@
 """Local models: llama.cpp's prebuilt server + an open-weight Qwen GGUF model, both fetched on first use.
 
 Nothing is compiled: the official llama.cpp release binary for this OS is downloaded once into the
-cache, each model file (config.LOCAL_MODELS: Qwen3.5-2B by default, about 1.3 GB) is downloaded once from
+cache, each model file (config.LOCAL_MODELS: Qwen3.5-9B by default, 5.7 GB) is downloaded once from
 Hugging Face when it is first chosen, and the server runs on 127.0.0.1 while Qareed is running. Only one
 model is loaded at a time. After the downloads, generation needs no network at all.
 """
@@ -238,7 +238,7 @@ def _cached_file(spec: config.LocalModel) -> Path | None:
 
 
 def ensure_model(progress: Progress | None = None, spec: config.LocalModel | None = None) -> Path:
-    spec = spec or config.LOCAL_MODELS[0]
+    spec = spec or config.default_local()
     folder = config.sub("models")
     existing = _cached_file(spec)
     if existing:
@@ -271,7 +271,7 @@ class LlamaCpp(Provider):
     lock_key = "local"                   # all local models share one lock, since they share the machine
 
     def __init__(self, spec: config.LocalModel | None = None):
-        self.spec = spec or config.LOCAL_MODELS[0]
+        self.spec = spec or config.default_local()
         self.name = self.spec.name
         self.small = self.spec.small
         self.proc: subprocess.Popen | None = None
@@ -365,13 +365,9 @@ class LlamaCpp(Provider):
 
 
 def model_cached(spec: config.LocalModel | None = None) -> bool:
-    return _cached_file(spec or config.LOCAL_MODELS[0]) is not None
+    return _cached_file(spec or config.default_local()) is not None
 
 
 def binary_cached() -> bool:
     rts = runtimes()
     return bool(rts) and _cached_runtime(rts[0]) is not None
-
-
-def size_hint() -> str:
-    return re.sub(r"\s+", " ", "about 1.3 GB for the model and 25 MB for the runtime, once")

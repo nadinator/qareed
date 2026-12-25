@@ -36,7 +36,7 @@
       <div class="opts">
         <div><label for="optMeter">Meter (<span lang="ar">البحر</span>)</label><select id="optMeter"></select></div>
         <div><label for="optRawi">Rhyme letter (<span lang="ar">الرويّ</span>)</label><select id="optRawi"></select></div>
-        <div><label for="optCount">Verses</label><input id="optCount" type="number" min="2" max="12" placeholder="Auto"></div>
+        <div><label for="optCount">Verses</label><input id="optCount" type="number" min="2" max="12" value="4"></div>
         <div><label for="optRounds">Repair rounds</label><select id="optRounds"><option>0</option><option>1</option><option selected>2</option><option>3</option></select></div>
         <div><label for="optStyle">Style</label><select id="optStyle"><option value="classic">Classical (جزل)</option><option value="modern">Modern, plain</option></select></div>
         <div><label for="optProvider">Model</label><select id="optProvider"></select></div>
@@ -45,6 +45,15 @@
         <label><input type="checkbox" id="optEx" checked> <span>Show the model a classical verse in this meter <span class="sub" id="exNote"></span></span></label>
         <label><input type="checkbox" id="optBlind" checked> <span>Blind re-vocalization test <span class="sub" id="blindNote"></span></span></label>
         <label><input type="checkbox" id="optCritic"> <span>AI critic for meaning and language <span class="sub" id="criticNote"></span></span></label>
+      </div>
+      <div id="keybox" class="codebox" hidden>
+        <label class="f" for="apiKey">Your Anthropic API key</label>
+        <div class="keyrow">
+          <input id="apiKey" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-…" aria-describedby="keyMsg">
+          <button id="keyForget" type="button" hidden>Forget</button>
+        </div>
+        <p class="hint err" id="keyErr" role="alert" hidden></p>
+        <p class="hint" id="keyMsg">Claude runs on your own Anthropic account, and each poem is billed to it. The key is sent to this server to write your poem and is not saved there. This browser tab remembers it until you close the tab or press Forget. Keys are made in the <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener">Claude Console</a>.</p>
       </div>
       <div id="codebox" class="codebox" hidden>
         <label class="f" for="code">Access code</label>

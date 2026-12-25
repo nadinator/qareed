@@ -188,3 +188,31 @@ def test_feet_show_the_verse_as_written():
     for h in (sadr, ajuz):
         whole = [w for t in (foot_dict(f, h)["text"] for f in h.feet) for w in t.split() if "ـ" not in w]
         assert all(w in h.text.split() for w in whole)
+
+
+def test_short_poems_are_topped_up():
+    """Unusable verses are dropped; the model is asked for the missing ones, not left with a one-verse poem."""
+    from qareed.pipeline.compose import DEFAULT_VERSES
+    from qareed.providers.base import Provider
+    good = ["سَلَامٌ عَلَى أَرْضٍ نَشَأْتُ بِظِلِّهَا | وَفِيهَا تَعَلَّمْتُ الْهَوَى فِي الْخَمَائِلِ",
+            "إِذَا غِبْتُ عَنْهَا ظَلَّ قَلْبِي مُعَلَّقًا | بِهَا مِثْلَ طَيْرٍ حَنَّ نَحْوَ الْمَنَازِلِ",
+            "نَمَتْ فِي رُبَاهَا ذِكْرَيَاتِي كَأَنَّهَا | زُهُورٌ سَقَاهَا الْوَبْلُ بَيْنَ الْجَدَاوِلِ",
+            "فَيَا وَطَنِي مَهْمَا تَبَاعَدَتِ الْخُطَى | فَحُبُّكَ بَاقٍ فِي الْحَشَا غَيْرُ زَائِلِ"]
+    loop = "أَنَا أَنَا أَنَا أَنَا | أَنَا أَنَا أَنَا أَنَا"
+    answers = ["العنوان: سلام\n" + "\n".join([good[0], loop, loop, loop]),
+               "\n".join([good[0], good[1], loop]),            # repeats a verse, one new, one loop
+               "\n".join(good[2:])]
+    prompts_seen, grammars = [], []
+
+    class Script(Provider):
+        name, label, local, small = "script", "script", True, False
+
+        def generate(self, prompt, system=None, temperature=0.7, max_tokens=1024, on_text=None, grammar=None):
+            prompts_seen.append(prompt)
+            grammars.append(grammar)
+            return answers.pop(0)
+
+    r = compose("اكتب قصيدة عن حب الوطن على البحر الطويل", Script(), Options(rounds=0, blind=False))
+    assert DEFAULT_VERSES == 4 and len(r.verses) == 4 and r.stats["verse_ok"] == 4
+    assert [" | ".join(v) for v in r.verses] == good and r.title == "سلام"
+    assert good[0] in prompts_seen[1] and "verse{3}" in grammars[1] and "verse{2}" in grammars[2]

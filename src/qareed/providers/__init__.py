@@ -3,6 +3,7 @@ API if OPENAI_API_KEY is set, otherwise the local open-weight model (downloaded 
 from __future__ import annotations
 
 import os
+import re
 
 import httpx
 
@@ -21,10 +22,17 @@ def ollama_models() -> list[str]:
         return []
 
 
+def _local_name(name: str) -> str:
+    return config.default_local().name if name == "local" else name
+
+
 def local_models() -> list[config.LocalModel]:
-    """The local models offered here: QAREED_LOCAL_MODELS (e.g. "local,qwen-4b"), else all of them."""
-    names = [n.strip() for n in os.environ.get("QAREED_LOCAL_MODELS", "").split(",") if n.strip()]
-    return [config.LOCAL_BY_NAME[n] for n in names if n in config.LOCAL_BY_NAME] or list(config.LOCAL_MODELS)
+    """The local models offered here: QAREED_LOCAL_MODELS (e.g. "local,qwen-35b"), else the catalogue
+    without the models too weak to be worth offering, unless this machine can't run anything bigger."""
+    names = [_local_name(n.strip()) for n in os.environ.get("QAREED_LOCAL_MODELS", "").split(",") if n.strip()]
+    chosen = [config.LOCAL_BY_NAME[n] for n in dict.fromkeys(names) if n in config.LOCAL_BY_NAME]
+    default = config.default_local()
+    return chosen or [m for m in config.LOCAL_MODELS if m.menu or m is default]
 
 
 def available() -> list[dict]:
@@ -33,7 +41,7 @@ def available() -> list[dict]:
     mem = config.memory_gb()
     out = []
     for m in local_models():
-        fits = mem is None or mem >= m.memory_gb * 0.95          # "8 GB" machines report a little under 8
+        fits = config.fits(m)
         have = model_cached(m)
         if not platform_suffix():
             note = "no prebuilt llama.cpp for this machine; use Docker or Ollama"
@@ -44,11 +52,13 @@ def available() -> list[dict]:
         out.append({"name": m.name, "label": f"{m.title} (open model{'' if have else f', {m.download_gb:g} GB download'})",
                     "ready": bool(platform_suffix()) and fits, "note": note, "local": True, "downloaded": have,
                     "download_gb": m.download_gb})
-    out.append({"name": "openrouter", "label": f"{_openrouter_title()} via OpenRouter",
-                "ready": bool(os.environ.get("OPENROUTER_API_KEY")), "note": "set OPENROUTER_API_KEY to enable"})
+    for name, model in config.OPENROUTER_MODELS.items():
+        out.append({"name": name, "label": f"{_openrouter_title(model)} via OpenRouter",
+                    "ready": bool(os.environ.get("OPENROUTER_API_KEY")), "note": "set OPENROUTER_API_KEY to enable"})
     for cm in config.CLAUDE_MODELS:
         out.append({"name": cm.name, "label": f"{cm.title} (Anthropic API)", "ready": bool(os.environ.get("ANTHROPIC_API_KEY")),
-                    "note": f"{cm.note}; set ANTHROPIC_API_KEY to enable", "api": "anthropic"})
+                    "note": f"{cm.note}; set ANTHROPIC_API_KEY to enable", "api": "anthropic",
+                    "own_key": True})          # the web page can run it with a key the visitor types in
     out.append({"name": "openai", "label": f"OpenAI-compatible ({os.environ.get('OPENAI_BASE_URL', 'api.openai.com')})",
                 "ready": bool(os.environ.get("OPENAI_API_KEY")), "note": "set OPENAI_API_KEY (and OPENAI_BASE_URL) to enable"})
     om = ollama_models()
@@ -58,9 +68,21 @@ def available() -> list[dict]:
     return out
 
 
-def _openrouter_title() -> str:
-    m = config.OPENROUTER_MODEL.split("/")[-1]
+def _openrouter_title(model: str) -> str:
+    m = model.split("/")[-1]
     return "Qwen" + m[4:].replace("-a3b", "-A3B").replace("b", "B") if m.startswith("qwen") else m
+
+
+KEY_SHAPE = re.compile(r"sk-ant-[A-Za-z0-9_-]{10,300}")
+
+
+def claude_with_key(name: str, key: str) -> Provider:
+    """A Claude provider for one request, with the caller's own key. Never cached, so the key goes with it."""
+    from .anthropic import Claude
+    if not KEY_SHAPE.fullmatch(key):
+        raise ProviderError("That doesn't look like an Anthropic API key. Keys start with sk-ant-.")
+    cm = config.CLAUDE_BY_NAME[name]
+    return Claude(key, cm.model, cm.title, name=cm.name, price=cm.price)
 
 
 def resolve(name: str | None = None) -> Provider:
@@ -76,8 +98,7 @@ def resolve(name: str | None = None) -> Provider:
             name = "ollama"
         else:
             name = "local"
-    if name in config.LOCAL_BY_NAME:
-        name = config.LOCAL_BY_NAME[name].name                   # "qwen-2b" is another name for "local"
+    name = _local_name(name)
     if name in config.CLAUDE_BY_NAME:
         name = config.CLAUDE_BY_NAME[name].name                  # "claude-sonnet" is another name for "claude"
     if name in _cache:
@@ -98,14 +119,14 @@ def resolve(name: str | None = None) -> Provider:
             raise ProviderError("Set OPENAI_API_KEY (and OPENAI_BASE_URL for other services) to use this provider.")
         base = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1")
         p = OpenAICompatible(base, config.OPENAI_MODEL, key, f"OpenAI-compatible ({config.OPENAI_MODEL})")
-    elif name == "openrouter":
+    elif name in config.OPENROUTER_MODELS:
         from .openai_compat import OpenAICompatible
         key = os.environ.get("OPENROUTER_API_KEY")
         if not key:
             raise ProviderError("Set OPENROUTER_API_KEY to use OpenRouter.")
         # Qwen3.6 thinks before answering unless told not to; for verse that only adds time and cost
-        p = OpenAICompatible("https://openrouter.ai/api/v1", config.OPENROUTER_MODEL, key,
-                             f"{_openrouter_title()} (OpenRouter API)", name="openrouter",
+        p = OpenAICompatible("https://openrouter.ai/api/v1", config.OPENROUTER_MODELS[name], key,
+                             f"{_openrouter_title(config.OPENROUTER_MODELS[name])} (OpenRouter API)", name=name,
                              extra={"reasoning": {"enabled": False}})
     elif name == "ollama":
         from .openai_compat import OpenAICompatible
@@ -119,8 +140,8 @@ def resolve(name: str | None = None) -> Provider:
         p = Mock()
     else:
         local = ", ".join(m.name for m in config.LOCAL_MODELS)
-        raise ProviderError(f"Unknown provider '{name}'. Choose auto, {local}, claude, claude-opus, claude-haiku, "
-                            "openrouter, openai, ollama or mock.")
+        raise ProviderError(f"Unknown provider '{name}'. Choose auto, local, {local}, claude, claude-opus, claude-haiku, "
+                            "openrouter, openrouter-27b, openai, ollama or mock.")
     _cache[name] = p
     return p
 

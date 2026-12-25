@@ -229,6 +229,21 @@ function localHints() {
   $("optRounds").value = "2";
 }
 
+// ---------- the visitor's own Anthropic key ----------
+// Kept in sessionStorage: this tab only, gone when the tab closes.
+const KEY = "qareed.anthropic";
+const loadKey = () => { try { return sessionStorage.getItem(KEY) || ""; } catch (e) { return ""; } };
+const saveKey = k => { try { if (k) sessionStorage.setItem(KEY, k); else sessionStorage.removeItem(KEY); } catch (e) { /* not remembered */ } };
+const needsKey = p => !!(p && p.own_key && !p.ready);
+function keyError(msg) { $("keyErr").textContent = msg || ""; $("keyErr").hidden = !msg; if (msg) $("apiKey").focus(); }
+function keyBox() {
+  $("keybox").hidden = !needsKey(state.providers.find(x => x.name === $("optProvider").value));
+  $("keyForget").hidden = !$("apiKey").value;
+  keyError("");
+}
+$("apiKey").addEventListener("input", () => { $("keyForget").hidden = !$("apiKey").value; keyError(""); });
+$("keyForget").addEventListener("click", () => { $("apiKey").value = ""; saveKey(""); keyBox(); $("apiKey").focus(); });
+
 const gb = n => (n / 1e9).toFixed(n < 1e10 ? 2 : 1);
 function downloadText(d) {
   const name = String(d.what || "").replace(/^model\s+/, "").replace(/-(UD-)?Q\d_K_[A-Z]+\.gguf$/, "").replace(/\.gguf$/, "");
@@ -245,11 +260,18 @@ $("composeForm").addEventListener("submit", async e => {
   const body = {
     request: $("req").value.trim(), provider: $("optProvider").value || null,
     meter: $("optMeter").value || null, rawi: $("optRawi").value || null,
-    verses: $("optCount").value ? Math.max(2, Math.min(12, +$("optCount").value)) : null,
+    // left alone, the field means "4 unless the request names a number", which the server works out
+    verses: state.countSet && $("optCount").value ? Math.max(2, Math.min(12, +$("optCount").value)) : null,
     rounds: +$("optRounds").value, style: $("optStyle").value,
     example: $("optEx").checked, blind: $("optBlind").checked, critic: $("optCritic").checked,
   };
   if (body.request.length < 2) { $("req").focus(); return; }
+  if (needsKey(state.providers.find(x => x.name === body.provider))) {
+    const key = $("apiKey").value.trim();
+    if (!key) return keyError("Enter your API key to use Claude, or pick one of the open models.");
+    if (!/^sk-ant-[\w-]{10,}$/.test(key)) return keyError("That doesn't look like an Anthropic API key. Keys start with sk-ant-.");
+    keyError(""); saveKey(key); body.api_key = key;
+  }
   steps.innerHTML = "";
   state.abort = new AbortController();
   $("goBtn").disabled = true; $("stopBtn").hidden = false;
@@ -338,7 +360,10 @@ $("scanToggle").addEventListener("click", () => {
 $("exChips").innerHTML = EXAMPLES.map(t => `<button type="button" lang="ar" dir="rtl">${esc(t)}</button>`).join("");
 $("exChips").addEventListener("click", e => { const b = e.target.closest("button"); if (b) { $("req").value = b.textContent; } });
 $("optMeter").addEventListener("change", () => renderMeterCard($("optMeter").value));
+$("optCount").addEventListener("input", () => { state.countSet = !!$("optCount").value; });
+$("optCount").addEventListener("blur", () => { if (!$("optCount").value) $("optCount").value = "4"; });
 $("optProvider").addEventListener("change", localHints);
+$("optProvider").addEventListener("change", keyBox);
 
 // ---------- meters ----------
 function renderMeters() {
@@ -360,8 +385,8 @@ function renderMethod(d) {
     ${scoreHTML("Gold verses and meter keys", `${d.gold.pass}/${d.gold.total}`, "16 al-Ḥillī keys and 20 classical verses")}
   </div>
   <h3>The model on this server</h3>
-  <p>The site runs Qwen3.5-2B, an open model, on the server's own processor with llama.cpp, so nothing is sent to an outside AI service. A model this small writes about 6 to 10 tokens a second on two processor cores, and one fully vocalized verse is about 60 tokens, so a four-verse poem takes one to two minutes. Four settings keep it at that. A grammar makes the model answer in the exact verse format, with no explanations. Its instructions are short and name the meter without listing its feet, because a model this size copies the feet (or an example verse) instead of writing a poem; verses made of foot names are rejected and the draft is asked for again. Repairs sample two candidates per broken verse, for two rounds, and the critic is off unless you tick it. Answers that loop on a word ("أَنَا أَنَا أَنَا") or copy the example verse are discarded. </p>
-  <p>The model menu also offers bigger open Qwen models when the machine has the memory for them: Qwen3.5-4B (2.7 GB download, about 8 GB of memory), Qwen3.5-9B (5.7 GB, 12 GB) and Qwen3.6-35B-A3B (22 GB, 32 GB). The last is a mixture-of-experts model that uses about 3B of its 35B parameters for each token, so it runs much faster than its size suggests. Each is downloaded the first time it is chosen, and only one is loaded at a time. The 2B and 4B models get the short instructions; the 9B and 35B models get the full meter specification. A model through an API (Claude, OpenAI or Ollama) also works. When the server has an Anthropic API key, the menu offers Claude Opus 5.5, Sonnet 5.5 and Haiku 5.5. In testing, the open models up to 9B rarely kept the meter, while verses written by Claude Opus 5.5 scanned.</p>
+  <p>The site's default model is Qwen3.5-9B, an open model that runs on this machine with llama.cpp, so nothing is sent to an outside AI service. One fully vocalized verse is about 60 tokens, and a four-verse poem with repairs is about 1,500, so the time per poem depends on the processor: a minute or two on a recent laptop, several minutes on a small server. A grammar makes the model answer in the exact verse format, with no explanations. Verses made of foot names, loops on one word ("أَنَا أَنَا أَنَا") and copies of the example verse are discarded, and the model is asked for replacements until the poem has the number of verses requested. Repairs sample two candidates per broken verse, for two rounds, and the critic is off unless you tick it.</p>
+  <p>The menu also offers bigger open Qwen models when the machine has the memory for them: Qwen3.8-27B (24 GB) and Qwen3.6-35B-A3B (32 GB), and a compact version of each, squeezed to 2 or 3 bits per weight, for machines with 18 GB. The 35B model is a mixture of experts that uses about 3B of its parameters for each token, so it runs much faster than its size suggests; the 27B model uses all of them and is slow without a GPU. Each is downloaded the first time it is chosen, and only one is loaded at a time. A model through an API (Claude, OpenRouter, OpenAI or Ollama) also works. The menu also offers Claude Opus 5.5, Sonnet 5.5 and Haiku 5.5, which run on your own Anthropic API key unless the server has one. In testing, Qwen3.5-9B rarely kept the meter, while verses written by Claude Opus 5.5 scanned.</p>
   <h3>The prosody engine</h3>
   <p>It rewrites each half-verse in arudi writing, where what is pronounced is written: shadda doubles a letter, tanwīn adds a nūn, the connecting hamza (hamzat al-waṣl, ${ar("همزة الوصل")}) drops inside a line, the sun-letter lām assimilates, hidden long vowels are restored, the silent alif after the plural wāw is removed, and the last vowel of the verse is lengthened (ishbāʿ, ${ar("إشباع")}). Under each verse, every foot shows the part of the verse it covers. Feet cut across words, so a word split between two feet is marked with ـ, and a doubled letter or a long vowel that sounds on both sides of the cut appears in both. Hover over a foot to see its arudi spelling.</p>
   <p>The resulting voweled/silent sequence is aligned against every form of the 16 meters, full and shortened, with their licensed variations (ziḥāfāt, ${ar("زحافات")}, and ʿilal, ${ar("علل")}), as an approximate match with edit costs. The alignment says which foot broke, what was expected and what arrived, and the repair prompt sends exactly that back to the model.</p>
@@ -405,20 +430,21 @@ addEventListener("hashchange", route);
     const info = await api("api/info");
     state.info = info;
     state.meterList = info.meters; info.meters.forEach(m => { state.meters[m.key] = m; });
-    state.providers = info.providers.filter(p => p.ready && (p.name !== "mock" || info.provider === "mock"));
+    state.providers = info.providers.filter(p => (p.ready || p.own_key) && (p.name !== "mock" || info.provider === "mock"));
     fillSelect($("optMeter"), info.meters.map(m => [m.key, `${METER_EN[m.key]} (${m.ar})`]), "From the request, or automatic");
     fillSelect($("optRawi"), info.letters.filter(c => !"اوي".includes(c)).map(c => [c, `${LETTER_EN[c] || c} (${c})`]), "From the request, or automatic");
-    const LABELS = state.labels = { claude: "Claude (Anthropic API)", openai: "OpenAI-compatible API", ollama: "Ollama on this machine", mock: "Mock model (canned answers, for tests)" };
-    fillSelect($("optProvider"), state.providers.map(p => [p.name, LABELS[p.name] || p.label]));
+    const LABELS = state.labels = { openai: "OpenAI-compatible API", ollama: "Ollama on this machine", mock: "Mock model (canned answers, for tests)" };
+    fillSelect($("optProvider"), state.providers.map(p => [p.name, needsKey(p) ? `${p.label.split(" (")[0]} (your API key)` : LABELS[p.name] || p.label]));
     if (info.provider && state.providers.some(p => p.name === info.provider)) $("optProvider").value = info.provider;
     const sel = () => state.providers.find(p => p.name === $("optProvider").value);
-    const note = () => { const p = sel(); $("availNote").textContent = !p ? "No model is set up on this server." : p.local && !p.downloaded ? `The first poem with ${p.label.split(" (")[0]} downloads ${p.download_gb} GB, which takes a few minutes. Bigger models write better verse but take longer per poem.` : p.api === "anthropic" ? `${p.label.split(" (")[0]} runs on Anthropic's servers and thinks before it writes, so a poem takes a minute or two. Each poem is billed to the server's API key; its cost shows when the poem is finished.` : ""; };
+    const note = () => { const p = sel(); $("availNote").textContent = !p ? "No model is set up on this server." : p.local && !p.downloaded ? `The first poem with ${p.label.split(" (")[0]} downloads ${p.download_gb} GB, which takes a few minutes. Bigger models take longer per poem.${/compact/.test(p.label) ? " Compact models are squeezed to fit 18 GB of memory, at some cost in quality; close other big apps first." : ""}` : p.api === "anthropic" ? `${p.label.split(" (")[0]} runs on Anthropic's servers and thinks before it writes, so a poem takes a minute or two. ${needsKey(p) ? "The cost of each poem shows when it is finished." : "Each poem is billed to the server's API key; its cost shows when the poem is finished."}` : ""; };
     $("optProvider").addEventListener("change", note);
     note();
     $("goBtn").disabled = !state.providers.length;
     if (info.gpu) $("gpuNote").hidden = false;
     if (info.needs_code && !loadCode()) $("codebox").hidden = false;
     localHints();
+    $("apiKey").value = loadKey(); keyBox();
     renderMeters();
     const s = info.sample;
     const scan = await api("api/scan", { text: s.verses.map(v => v.join(" | ")).join("\n"), meter: s.meter });

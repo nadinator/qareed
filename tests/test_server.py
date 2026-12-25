@@ -80,3 +80,70 @@ def test_server_refuses_models_it_does_not_offer(monkeypatch):
     assert names["qwen-4b"] and not names["qwen-35b"]
     r = c.post("/api/generate", json={"request": "اكتب قصيدة عن الوطن", "provider": "qwen-35b"})
     assert r.status_code == 400
+
+
+GOOD_KEY = "sk-ant-api03-VISITORSECRET_abc-123"
+
+
+def _fake_anthropic(monkeypatch, status=200):
+    """Route the Claude provider to a fake API that answers with the mock model; returns the requests it saw."""
+    import httpx
+    import qareed.providers.anthropic as an
+    seen, mock = [], Mock()
+
+    def handler(req):
+        b = json.loads(req.content)
+        seen.append(req.headers["x-api-key"])
+        if status != 200:
+            return httpx.Response(status, json={"type": "error", "error": {"type": "authentication_error", "message": "invalid x-api-key"}})
+        evs = [{"type": "message_start", "message": {"usage": {"input_tokens": 100}}},
+               {"type": "content_block_delta", "delta": {"type": "text_delta", "text": mock.generate(b["messages"][0]["content"], b.get("system"))}},
+               {"type": "message_delta", "usage": {"output_tokens": 500}}]
+        return httpx.Response(200, content="".join(f"data: {json.dumps(e, ensure_ascii=False)}\n\n" for e in evs).encode())
+
+    real = an.Claude.__init__
+    monkeypatch.setattr(an.Claude, "__init__", lambda self, *a, **k: real(self, *a, **{**k, "transport": httpx.MockTransport(handler)}))
+    return seen
+
+
+def test_visitor_key_is_used_once_and_kept_nowhere(tmp_path, monkeypatch, caplog):
+    import logging
+    from qareed import providers
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("QAREED_RESULTS", str(tmp_path))
+    seen = _fake_anthropic(monkeypatch)
+    providers._cache.pop("claude", None)
+    caplog.set_level(logging.DEBUG)
+    c = client()
+    claude = next(p for p in c.get("/api/info").json()["providers"] if p["name"] == "claude")
+    assert claude["own_key"] and not claude["ready"]
+    body = {"request": "اكتب قصيدة عن الوطن على البحر الطويل", "provider": "claude"}
+    r = c.post("/api/generate", json={**body, "api_key": GOOD_KEY})
+    assert "event: done" in r.text and seen and set(seen) == {GOOD_KEY}
+    assert "VISITORSECRET" not in r.text + caplog.text + c.get("/api/info").text
+    saved = [f for f in tmp_path.rglob("*") if f.is_file()]
+    assert saved and not any(b"VISITORSECRET" in f.read_bytes() for f in saved)
+    assert "claude" not in providers._cache                       # the next visitor can't use it
+    n = len(seen)
+    r = c.post("/api/generate", json=body)
+    assert r.status_code == 400 and "enter your Anthropic API key" in r.text and len(seen) == n
+
+
+def test_bad_visitor_keys(tmp_path, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("QAREED_RESULTS", str(tmp_path))
+    seen = _fake_anthropic(monkeypatch, status=401)
+    c = client()
+    body = {"request": "اكتب قصيدة عن الوطن على البحر الطويل", "provider": "claude-haiku"}
+    for bad in ("hello", "sk-ant-مفتاح-غير-صالح", "sk-ant-abc\r\nX-Evil: 1234567"):
+        r = c.post("/api/generate", json={**body, "api_key": bad})
+        assert r.status_code == 400 and not seen
+    r = c.post("/api/generate", json={**body, "api_key": GOOD_KEY})
+    assert "event: error" in r.text and "rejected the API key" in r.text and "VISITORSECRET" not in r.text
+
+
+def test_visitor_key_still_needs_the_access_code(monkeypatch):
+    monkeypatch.setenv("QAREED_ACCESS_CODE", "open-sesame")
+    seen = _fake_anthropic(monkeypatch)
+    r = client().post("/api/generate", json={"request": "اكتب قصيدة", "provider": "claude", "api_key": GOOD_KEY})
+    assert r.status_code == 401 and not seen

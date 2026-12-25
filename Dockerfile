@@ -9,7 +9,7 @@ WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY src ./src
 RUN pip install --no-cache-dir .
-# the llama.cpp runtime is small, so it goes in the image; the 1.3 GB model is fetched into the /cache volume on first run
+# the llama.cpp runtime is small, so it goes in the image; the 5.7 GB model is fetched into the /cache volume on first run
 RUN QAREED_HOME=/opt/qareed python -c "from qareed.providers.llamacpp import ensure_binary; print(ensure_binary())"
 ENV QAREED_LLAMA_DIR=/opt/qareed/llama.cpp
 VOLUME ["/cache", "/results"]
