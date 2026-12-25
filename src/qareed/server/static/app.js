@@ -102,8 +102,22 @@ function phaseHTML() {
   const p = state.phase;
   if (!p) return "";
   const dot = p.kind === "working" ? '<span class="dot" aria-hidden="true"></span>' : "";
-  return `<div class="phase ${p.kind}" role="status">${dot}<div><b>${esc(p.title)}</b><span>${esc(p.detail || "")}</span></div></div>`;
+  const eta = p.kind === "working" ? `<span class="eta" aria-live="off">${esc(etaText())}</span>` : "";
+  return `<div class="phase ${p.kind}" role="status">${dot}<div><b>${esc(p.title)}</b><span>${esc(p.detail || "")}</span>${eta}</div></div>`;
 }
+// The time left comes from the server (pipeline/eta.py); between its updates the page counts down.
+const about = s => s < 90 ? `${Math.max(5, Math.round(s / 5) * 5)} s` : s < 300 ? secs(Math.round(s / 30) * 30).replace(" 0 s", "") : `${Math.round(s / 60)} min`;
+function etaText() {
+  const e = state.eta;
+  if (!e) return "";
+  const so = secs((Date.now() - e.t0) / 1000) + " so far";
+  if (e.left == null) return `${e.loading ? "" : "Working out how long this will take · "}${so}`;
+  const left = e.left - (Date.now() - e.at) / 1000;
+  const what = e.loading ? " of download left, then the poem" : " left";
+  return left > 3 ? `About ${about(left)}${what} · ${so}` : `Almost there, a little slower than estimated · ${so}`;
+}
+function setEta(left, loading) { if (state.eta) { state.eta.left = left ?? null; state.eta.at = Date.now(); state.eta.loading = !!loading; showEta(); } }
+function showEta() { const el = document.querySelector("#sheet .phase .eta"); if (el) el.textContent = etaText(); $("etaLine").textContent = etaText(); $("etaLine").hidden = !state.eta; }
 function setPhase(kind, title, detail) {
   state.phase = { kind, title, detail };
   const sheet = $("sheet"), el = sheet.querySelector(".phase");
@@ -227,6 +241,11 @@ function localHints() {
   $("criticNote").textContent = local ? "Adds a minute or more with a model on this machine." : "";
   $("optEx").checked = true; $("optBlind").checked = true; $("optCritic").checked = !local;
   $("optRounds").value = "2";
+  const th = p && p.thinking;
+  $("thinkRow").hidden = !th;
+  $("optThink").checked = th === "always"; $("optThink").disabled = th === "always";
+  $("thinkNote").textContent = th === "always" ? "Claude always does." : local
+    ? "The model works through the meter before the draft and before each repair. Several times slower, even with a GPU." : "The model works through the meter before the draft and before each repair. Slower, and costs more.";
 }
 
 // ---------- the visitor's own Anthropic key ----------
@@ -264,6 +283,7 @@ $("composeForm").addEventListener("submit", async e => {
     verses: state.countSet && $("optCount").value ? Math.max(2, Math.min(12, +$("optCount").value)) : null,
     rounds: +$("optRounds").value, style: $("optStyle").value,
     example: $("optEx").checked, blind: $("optBlind").checked, critic: $("optCritic").checked,
+    think: $("optThink").checked,
   };
   if (body.request.length < 2) { $("req").focus(); return; }
   if (needsKey(state.providers.find(x => x.name === body.provider))) {
@@ -276,6 +296,8 @@ $("composeForm").addEventListener("submit", async e => {
   state.abort = new AbortController();
   $("goBtn").disabled = true; $("stopBtn").hidden = false;
   $("sheet").innerHTML = "";
+  state.eta = { t0: Date.now(), at: Date.now(), left: null };
+  const ticking = setInterval(showEta, 1000); showEta();
   setPhase("working", "Writing the first draft", "This is not the poem yet: every verse is checked, and broken ones are rewritten.");
   let cur = null, scan = null, title = "", repaired = new Set(), rounds = body.rounds, fixing = null;
   state.draftTitle = "";
@@ -292,6 +314,13 @@ $("composeForm").addEventListener("submit", async e => {
         if (!cur || !cur.download) { step("Getting the model ready"); cur.download = true; }
         cur.set(downloadText(d));
         setPhase("working", "Getting the model ready", downloadText(d));
+        setEta(d.left, true);
+      } else if (ev === "eta") {
+        setEta(d.left);
+      } else if (ev === "thinking") {
+        const far = `${d.tokens.toLocaleString("en")} of up to ${d.budget.toLocaleString("en")} tokens`;
+        if (fixing == null) setPhase("working", "Thinking before the draft", `The model is working through the meter: ${far}.`);
+        else if (cur && cur.base) cur.set(`${cur.base}: verse ${fixing + 1}, thinking (${far})…`);
       } else if (ev === "stage") {
         step(d.label);
         cur.base = d.label;
@@ -302,6 +331,7 @@ $("composeForm").addEventListener("submit", async e => {
         } else if (d.stage === "blind") setPhase("working", "Almost done: blind re-vocalization test", "The verses below will not change; one last check of their vowels.");
         else if (d.stage === "critic") setPhase("working", "Almost done: asking the critic", "The verses below will not change.");
       } else if (ev === "draft_text") {
+        if (/^Thinking/.test(state.phase?.title)) setPhase("working", "Writing the first draft", "Verses appear as the model writes them. They are checked when the draft is complete.");
         renderDraft(d.text);
       } else if (ev === "scan") {
         scan = d.scan; state.round0 = d.scan;
@@ -339,6 +369,7 @@ $("composeForm").addEventListener("submit", async e => {
     else { $("sheet").innerHTML = ""; setPhase("failed", "Stopped", msg); }
     $("copyBtn").disabled = false;
   } finally {
+    clearInterval(ticking); state.eta = null; showEta();
     state.abort = null; $("goBtn").disabled = false; $("stopBtn").hidden = true;
     $("sheet").classList.remove("working");
   }
@@ -385,7 +416,7 @@ function renderMethod(d) {
     ${scoreHTML("Gold verses and meter keys", `${d.gold.pass}/${d.gold.total}`, "16 al-Ḥillī keys and 20 classical verses")}
   </div>
   <h3>The model on this server</h3>
-  <p>The site's default model is Qwen3.5-9B, an open model that runs on this machine with llama.cpp, so nothing is sent to an outside AI service. One fully vocalized verse is about 60 tokens, and a four-verse poem with repairs is about 1,500, so the time per poem depends on the processor: a minute or two on a recent laptop, several minutes on a small server. A grammar makes the model answer in the exact verse format, with no explanations. Verses made of foot names, loops on one word ("أَنَا أَنَا أَنَا") and copies of the example verse are discarded, and the model is asked for replacements until the poem has the number of verses requested. Repairs sample two candidates per broken verse, for two rounds, and the critic is off unless you tick it.</p>
+  <p>The site's default model is Qwen3.5-9B, an open model that runs on this machine with llama.cpp, so nothing is sent to an outside AI service. One fully vocalized verse is about 60 tokens, and a four-verse poem with repairs is about 1,500, so the time per poem depends on the processor: a minute or two on a recent laptop, several minutes on a small server. A grammar makes the model answer in the exact verse format, with no explanations. Verses made of foot names, loops on one word ("أَنَا أَنَا أَنَا") and copies of the example verse are discarded, and the model is asked for replacements until the poem has the number of verses requested. Repairs sample two candidates per broken verse, for two rounds, and the critic is off unless you tick it. With “Let it think before writing”, the model first works through the meter in private, up to about 4,000 tokens before the draft and 2,000 before each repair, and then writes one considered rewrite per broken verse instead of two quick ones. It takes several times longer. The time estimate comes from how fast the model is writing and from earlier poems with the same model on this machine.</p>
   <p>The menu also offers bigger open Qwen models when the machine has the memory for them: Qwen3.8-27B (24 GB) and Qwen3.6-35B-A3B (32 GB), and a compact version of each, squeezed to 2 or 3 bits per weight, for machines with 18 GB. The 35B model is a mixture of experts that uses about 3B of its parameters for each token, so it runs much faster than its size suggests; the 27B model uses all of them and is slow without a GPU. Each is downloaded the first time it is chosen, and only one is loaded at a time. A model through an API (Claude, OpenRouter, OpenAI or Ollama) also works. The menu also offers Claude Opus 5.5, Sonnet 5.5 and Haiku 5.5, which run on your own Anthropic API key unless the server has one. In testing, Qwen3.5-9B rarely kept the meter, while verses written by Claude Opus 5.5 scanned.</p>
   <h3>The prosody engine</h3>
   <p>It rewrites each half-verse in arudi writing, where what is pronounced is written: shadda doubles a letter, tanwīn adds a nūn, the connecting hamza (hamzat al-waṣl, ${ar("همزة الوصل")}) drops inside a line, the sun-letter lām assimilates, hidden long vowels are restored, the silent alif after the plural wāw is removed, and the last vowel of the verse is lengthened (ishbāʿ, ${ar("إشباع")}). Under each verse, every foot shows the part of the verse it covers. Feet cut across words, so a word split between two feet is marked with ـ, and a doubled letter or a long vowel that sounds on both sides of the cut appears in both. Hover over a foot to see its arudi spelling.</p>

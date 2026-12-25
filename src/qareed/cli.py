@@ -123,11 +123,14 @@ class LiveRun:
     def __init__(self):
         self.status = ui.Shimmer("Reading the request")
         self.draft = ""
-        self.live = Live(self._render(), console=console, refresh_per_second=12, transient=True)
+        self.left = ""
+        self.live = Live(get_renderable=self._render, console=console, refresh_per_second=12, transient=True)
         self.round0: dict | None = None
 
     def _render(self):
         parts = [self.status]
+        if self.left:
+            parts.append(Text("  ⎿ " + self.left, style=ui.DIM))
         if self.draft:
             lines = [l for l in self.draft.splitlines() if l.strip()][-8:]
             body = Group(*[ui.ar_text(l, style=ui.DIM) for l in lines])
@@ -168,6 +171,10 @@ class LiveRun:
                      "draft": "Writing the draft"}
             self.status.set(names.get(d["stage"], d["stage"]))
             self.status.detail = ""
+        elif kind == "thinking":
+            self.status.detail = f"thinking, {d['tokens']} tokens"
+        elif kind == "eta":
+            self.left = f"about {ui.duration(d['left'])} left" if d["left"] is not None else ""
         elif kind == "repair_start":
             self.status.detail = f"verse {d['verse'] + 1}"
         elif kind == "repair_done":
@@ -237,11 +244,12 @@ def cmd_write(request: list[str] = typer.Argument(..., help="the request, in Ara
               verses: Optional[int] = typer.Option(None, "--verses", "-n"),
               critic: Optional[bool] = typer.Option(None, "--critic/--no-critic"),
               blind: Optional[bool] = typer.Option(None, "--blind/--no-blind"),
+              think: bool = typer.Option(False, "--think", help="let a Qwen model think before it writes (much slower)"),
               as_json: bool = typer.Option(False, "--json", help="print the result as JSON")):
     """Write one poem and exit."""
     p = get_provider(provider)
     try:
-        res = write_poem(" ".join(request), p, Options(count=verses, critic=critic, blind=blind), as_json)
+        res = write_poem(" ".join(request), p, Options(count=verses, critic=critic, blind=blind, think=think), as_json)
     finally:
         close_all()
     raise typer.Exit(0 if res else 1)

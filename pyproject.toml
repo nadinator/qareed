@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "qareed"
-version = "1.8.0"
+version = "1.9.0"
 description = "Arabic poetry generator with a prosody engine that checks and repairs meter and rhyme"
 readme = "README.md"
 requires-python = ">=3.10"

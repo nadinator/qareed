@@ -66,6 +66,10 @@ Before using a GPU build, Qareed asks it which GPUs it can see (`llama-server --
 
 A four-verse poem with two repair rounds and the blind test is about 1,500 tokens. With Qwen3.5-9B that took about two and a half minutes on an Apple laptop's CPU (with three rounds); `--gpu` is faster. With a local model, the defaults are four verses (or the number the request names), two repair rounds with two candidates each, the example verse and the blind test on, and the critic off. Unusable verses (loops, foot names, copies of the example) are dropped and asked for again until the poem has its full length.
 
+**Let it think.** Tick "Let it think before writing" on the page, or add `--think` to `./run.sh write`. A Qwen model then works through the meter in private before the draft (up to 4,096 tokens) and before each repair (up to half of that), and writes one rewrite per broken verse instead of two. Expect it to take several times longer; on a server without a GPU it isn't practical. `QAREED_THINK_TOKENS` changes the limit. The blind test and the critic never think. Claude always does. On OpenRouter the thinking is billed as output.
+
+**Time estimate.** While a poem is being written, the page and the terminal show about how long is left. It is worked out from how fast the model is writing now and from earlier poems with the same model on this machine (`stats/speeds.json` in the cache folder), so the first poem with a model starts without one for a few seconds.
+
 ### Putting the web interface online
 
 `deploy/` holds everything needed to serve the web interface publicly from one Linux server, with HTTPS:

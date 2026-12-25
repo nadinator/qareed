@@ -266,7 +266,18 @@ def _free_port() -> int:
 _running: list["LlamaCpp"] = []          # at most one model in memory: starting one stops the others
 
 
+THINK_OVER = "\n\nI have used up my thinking time. I will write the final answer now.\n"
+
+
+def after_thinking(grammar: str) -> str:
+    """The same grammar for a model that thinks first. llama.cpp applies a grammar from the first token, so
+    the thinking has to be part of it: free text up to </think>, then the answer in its fixed format."""
+    return (grammar.replace("root ::=", "answer ::=", 1)
+            + 'root ::= thinking "</think>" [ \\n]* answer\nthinking ::= ([^<] | "<" [^/])*\n')
+
+
 class LlamaCpp(Provider):
+    thinking = "optional"
     local = True                         # runs on this machine: lighter defaults (see pipeline.compose.Options)
     lock_key = "local"                   # all local models share one lock, since they share the machine
 
@@ -341,16 +352,24 @@ class LlamaCpp(Provider):
             time.sleep(0.5)
         raise ProviderError("The local model server did not become ready within 10 minutes.")
 
-    def generate(self, prompt, system=None, temperature=0.7, max_tokens=1024, on_text=None, grammar=None):
+    def generate(self, prompt, system=None, temperature=0.7, max_tokens=1024, on_text=None, grammar=None, think=0):
         self.prepare()
-        extra = {"chat_template_kwargs": {"enable_thinking": False}, "cache_prompt": True}
-        if temperature >= 0.5:
+        extra: dict = {"chat_template_kwargs": {"enable_thinking": bool(think)}, "cache_prompt": True}
+        if think:
+            # The server ends the thinking after `think` tokens, with a last remark so the model wraps up.
+            # reasoning_effort only matters to Qwen3.8, whose default asks for very long thinking.
+            extra["chat_template_kwargs"]["reasoning_effort"] = "medium"
+            extra.update(reasoning_budget_tokens=think, reasoning_budget_message=THINK_OVER)
+            extra.update(top_p=0.95, top_k=20, min_p=0.0)          # Qwen's sampling for thinking mode
+            temperature, max_tokens = 1.0, max_tokens + think + 60
+        elif temperature >= 0.5:
             # Qwen's recommended sampling for non-thinking mode. Its presence_penalty of 1.5 is left out on
             # purpose: vowel marks repeat in every word of vocalized Arabic, and a presence penalty punishes that.
             extra.update(top_p=0.8, top_k=20, min_p=0.0)
         if grammar:
-            extra["grammar"] = grammar
-        return chat(self.base_url, "local", prompt, system, temperature, max_tokens, on_text, extra=extra)
+            extra["grammar"] = after_thinking(grammar) if think else grammar
+        return chat(self.base_url, "local", prompt, system, temperature, max_tokens, on_text, extra=extra,
+                    on_token=self.on_token)
 
     def close(self) -> None:
         if self.proc and self.proc.poll() is None:

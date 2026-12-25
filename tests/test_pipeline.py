@@ -93,7 +93,7 @@ def test_grammars_are_sent_and_local_defaults_are_light():
     events = []
     r = compose("اكتب قصيدة عن حب الوطن على البحر الطويل", Local(), Options(count=6), lambda k, d: events.append((k, d)))
     settings = next(d["settings"] for k, d in events if k == "request")
-    assert settings == {"rounds": 2, "k": 2, "blind": True, "critic": False, "example": True}
+    assert settings == {"rounds": 2, "k": 2, "blind": True, "critic": False, "example": True, "think": False}
     assert seen[0][1] == prompts.grammar_poem(6) and "verse{6}" in seen[0][1]
     assert len(seen) == 2                                         # the draft and the blind test; no critic
 

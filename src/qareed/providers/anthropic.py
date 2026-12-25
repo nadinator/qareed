@@ -11,11 +11,10 @@ import json
 import os
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 
-from .base import Provider, ProviderError
+from .base import Provider, ProviderError, parallel
 
 API = "https://api.anthropic.com/v1/messages"
 MAX_TOKENS = 16000          # thinking plus the answer; a poem itself is a few hundred tokens
@@ -25,6 +24,7 @@ RETRY = {429, 500, 502, 503, 529}
 class Claude(Provider):
     name = "claude"
     needs_key = True
+    thinking = "always"
 
     def __init__(self, api_key: str, model: str, title: str | None = None, name: str = "claude",
                  price: tuple[float, float] | None = None, transport: httpx.BaseTransport | None = None):
@@ -42,7 +42,7 @@ class Claude(Provider):
             return None
         return (u["input"] * self.price[0] + u["output"] * self.price[1]) / 1e6
 
-    def generate(self, prompt, system=None, temperature=0.7, max_tokens=1024, on_text=None, grammar=None):
+    def generate(self, prompt, system=None, temperature=0.7, max_tokens=1024, on_text=None, grammar=None, think=0):
         body = {"model": self.model, "max_tokens": MAX_TOKENS, "stream": True,
                 "messages": [{"role": "user", "content": prompt}]}
         if system:
@@ -109,20 +109,9 @@ class Claude(Provider):
                 self.usage["calls"] += 1
         return text.strip()
 
-    def samples(self, prompt, n, system=None, temperature=0.9, max_tokens=300, grammar=None):
+    def samples(self, prompt, n, system=None, temperature=0.9, max_tokens=300, grammar=None, think=0):
         """The n candidates are asked for at the same time: each takes as long as one."""
-        if n <= 1:
-            return [self.generate(prompt, system, temperature, max_tokens)]
-        with ThreadPoolExecutor(max_workers=n) as pool:
-            jobs = [pool.submit(self.generate, prompt, system, temperature, max_tokens) for _ in range(n)]
-            out = []
-            for j in jobs:
-                try:
-                    out.append(j.result())
-                except ProviderError:
-                    if not out and j is jobs[-1]:
-                        raise
-            return out
+        return parallel([lambda: self.generate(prompt, system, temperature, max_tokens)] * n)
 
 
 class _Retry(Exception):

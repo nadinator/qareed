@@ -50,14 +50,15 @@ def available() -> list[dict]:
         else:
             note = "downloaded" if have else f"open model; downloads {m.download_gb:g} GB the first time it is used"
         out.append({"name": m.name, "label": f"{m.title} (open model{'' if have else f', {m.download_gb:g} GB download'})",
-                    "ready": bool(platform_suffix()) and fits, "note": note, "local": True, "downloaded": have,
+                    "ready": bool(platform_suffix()) and fits, "note": note, "local": True, "downloaded": have, "thinking": "optional",
                     "download_gb": m.download_gb})
     for name, model in config.OPENROUTER_MODELS.items():
         out.append({"name": name, "label": f"{_openrouter_title(model)} via OpenRouter",
-                    "ready": bool(os.environ.get("OPENROUTER_API_KEY")), "note": "set OPENROUTER_API_KEY to enable"})
+                    "ready": bool(os.environ.get("OPENROUTER_API_KEY")), "note": "set OPENROUTER_API_KEY to enable",
+                    "thinking": "optional"})
     for cm in config.CLAUDE_MODELS:
         out.append({"name": cm.name, "label": f"{cm.title} (Anthropic API)", "ready": bool(os.environ.get("ANTHROPIC_API_KEY")),
-                    "note": f"{cm.note}; set ANTHROPIC_API_KEY to enable", "api": "anthropic",
+                    "note": f"{cm.note}; set ANTHROPIC_API_KEY to enable", "api": "anthropic", "thinking": "always",
                     "own_key": True})          # the web page can run it with a key the visitor types in
     out.append({"name": "openai", "label": f"OpenAI-compatible ({os.environ.get('OPENAI_BASE_URL', 'api.openai.com')})",
                 "ready": bool(os.environ.get("OPENAI_API_KEY")), "note": "set OPENAI_API_KEY (and OPENAI_BASE_URL) to enable"})

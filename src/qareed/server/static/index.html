@@ -43,6 +43,7 @@
       </div>
       <div class="checks">
         <label><input type="checkbox" id="optEx" checked> <span>Show the model a classical verse in this meter <span class="sub" id="exNote"></span></span></label>
+        <label id="thinkRow"><input type="checkbox" id="optThink"> <span>Let it think before writing <span class="sub" id="thinkNote"></span></span></label>
         <label><input type="checkbox" id="optBlind" checked> <span>Blind re-vocalization test <span class="sub" id="blindNote"></span></span></label>
         <label><input type="checkbox" id="optCritic"> <span>AI critic for meaning and language <span class="sub" id="criticNote"></span></span></label>
       </div>
@@ -66,6 +67,7 @@
       </div>
       <p class="note" id="availNote">Connecting to the server…</p>
       <p class="note gpu" id="gpuNote" hidden>GPU testing mode: models on this machine run on its GPU (started with --gpu). Servers never use this.</p>
+      <p class="etaline" id="etaLine" hidden></p>
       <ol class="steps" id="steps" aria-live="polite"></ol>
       <div class="meter-card" id="meterCard"></div>
     </form>

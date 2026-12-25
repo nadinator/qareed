@@ -234,5 +234,15 @@ def stats_line(stats: dict, timings: dict) -> Text:
     return t
 
 
+def duration(s: float) -> str:
+    """A length of time as precise as an estimate deserves: 40 s, 2 min 30 s, 12 min."""
+    if s < 90:
+        return f"{max(5, round(s / 5) * 5)} s"
+    if s < 300:
+        m, r = divmod(round(s / 30) * 30, 60)
+        return f"{m} min" + (f" {r} s" if r else "")
+    return f"{round(s / 60)} min"
+
+
 def is_tty() -> bool:
     return sys.stdout.isatty()

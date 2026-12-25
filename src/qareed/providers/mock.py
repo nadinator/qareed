@@ -15,7 +15,7 @@ class Mock(Provider):
         self.script = script
         self.calls: list[str] = []
 
-    def generate(self, prompt, system=None, temperature=0.7, max_tokens=1024, on_text=None, grammar=None):
+    def generate(self, prompt, system=None, temperature=0.7, max_tokens=1024, on_text=None, grammar=None, think=0):
         self.calls.append(prompt)
         if self.script:
             text = self.script(prompt)

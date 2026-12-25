@@ -6,6 +6,8 @@ Override with environment variables if you want:
                          | openrouter | openai | ollama | mock
   QAREED_LOCAL_MODEL     Hugging Face repo of the default local model (default: unsloth/Qwen3.5-9B-GGUF)
   QAREED_LOCAL_QUANT     quantization to pick from that repo (default: Q4_K_M)
+  QAREED_THINK_TOKENS    most tokens a Qwen model may think before the draft with "let it think" (default 4096;
+                         half of that before each repair)
   QAREED_LOCAL_MODELS    which local models to offer, e.g. "local,qwen-35b" (default: all that fit in memory)
   ANTHROPIC_API_KEY      enables the Claude models: claude (Sonnet 5.5), claude-opus, claude-haiku
                          (QAREED_CLAUDE_MODEL replaces Sonnet 5.5; QAREED_CLAUDE_EFFORT = low | medium | high)
@@ -130,4 +132,5 @@ CLAUDE_BY_NAME = {m.name: m for m in CLAUDE_MODELS} | {"claude-sonnet": CLAUDE_M
 OPENAI_MODEL = os.environ.get("QAREED_OPENAI_MODEL", "gpt-4o-mini")
 OPENROUTER_MODEL = os.environ.get("QAREED_OPENROUTER_MODEL", "qwen/qwen3.6-35b-a3b")
 OPENROUTER_MODELS = {"openrouter": OPENROUTER_MODEL, "openrouter-27b": "qwen/qwen3.8-27b"}
-CONTEXT = 4096
+CONTEXT = 8192                  # room for the instructions, the thinking and the poem
+THINK_TOKENS = int(os.environ.get("QAREED_THINK_TOKENS", "4096"))      # most a model may think before a draft; half of it before a repair

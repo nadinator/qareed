@@ -21,7 +21,9 @@ from ..engine import BY_KEY, LETTER_NAMES, parse_request, scan_poem, split_verse
 from ..engine.request import ALIASES
 from ..engine.scan import PoemScan, describe_errors
 from ..engine.units import foot_text
+from .. import config
 from ..providers.base import Provider, ProviderError, strip_think
+from .eta import Eta
 from . import originality, prompts
 
 Event = Callable[[str, dict], None]
@@ -38,6 +40,7 @@ class Options:
     rounds: int | None = None         # repair rounds over the broken verses (default 2)
     k: int | None = None              # candidates sampled per repair: 2 locally, 3 with an API
     blind: bool | None = None         # blind re-vocalization test (default on)
+    think: bool = False               # let models that can (Qwen) think before the draft and before each repair
     critic: bool | None = None        # model critique: off locally, on with an API
     example: bool | None = None       # show a classical verse in the meter (default on; copies are discarded)
     temperature: float = 0.8
@@ -208,26 +211,38 @@ def compose(text: str, provider: Provider, opts: Options | None = None, on_event
         q = replace(q, rawi=opts.rawi)
     critic_on = opts.critic if opts.critic is not None else not local
     rounds = opts.rounds if opts.rounds is not None else 2
-    k = opts.k or (2 if local else 3)
+    thinking = opts.think and getattr(provider, "thinking", None) == "optional"
+    k = opts.k or (1 if local and thinking else 2 if local else 3)      # one considered rewrite instead of two quick ones
+    td, tr = (config.THINK_TOKENS, config.THINK_TOKENS // 2) if thinking else (0, 0)
+    think_draft, think_repair = ({"think": td}, {"think": tr}) if thinking else ({}, {})
     blind_on = opts.blind if opts.blind is not None else True
     example = opts.example if opts.example is not None else True
-    small = getattr(provider, "small", local)
+    small = getattr(provider, "small", local) and not thinking      # a model that thinks can use the full meter spec
     draft_prompt = prompts.draft_small if small else prompts.draft
     repair_prompt = prompts.repair_small if small else prompts.repair
     emit("request", {"meter": q.meter, "meter_ar": BY_KEY[q.meter].ar if q.meter else None, "rawi": q.rawi,
                      "rawi_name": LETTER_NAMES.get(q.rawi) if q.rawi else None, "count": count, "topic": q.topic,
                      "form": q.form, "provider": provider.describe(),
-                     "settings": {"rounds": rounds, "k": k, "blind": blind_on, "critic": critic_on, "example": example}})
+                     "settings": {"rounds": rounds, "k": k, "blind": blind_on, "critic": critic_on, "example": example,
+                                  "think": thinking}})
+    eta = Eta(f"{provider.describe()}{' thinking' if thinking else ''}", not local, count, rounds, k, blind_on, critic_on,
+              td, tr, emit=lambda d: emit("eta", d))
+    eta.plan()
+    thought = _Thought(emit, eta)
+    provider.on_token = thought
 
     # 1. draft
     emit("stage", {"stage": "draft", "label": "Writing the draft"})
     draft_text, title, verses = "", "", []
     for attempt in range(2):
         shown = example and attempt == 0                   # a model that copied the example doesn't see it again
+        eta.start("draft")
+        thought.begin(td)
         draft_text = provider.generate(draft_prompt(q, count, example=shown, style=opts.style), prompts.SYSTEM,
                                        temperature=opts.temperature + 0.15 * attempt, max_tokens=180 * count + 200,
                                        on_text=lambda s: emit("draft_text", {"text": strip_think(s)}),
-                                       grammar=prompts.grammar_poem(count, meter_line=not q.meter))
+                                       grammar=prompts.grammar_poem(count, meter_line=not q.meter), **think_draft)
+        eta.end()
         title, said_meter, verses = parse_poem(draft_text)
         model_verse = prompts.EXAMPLES.get(q.meter) if shown and q.meter else None
         kept = [v for v in verses if not copies(v, model_verse)]
@@ -248,9 +263,12 @@ def compose(text: str, provider: Provider, opts: Options | None = None, on_event
         so_far = [" | ".join(v) for v in verses]
         head = "\n".join(([f"العنوان: {title}"] if title else []) + so_far)
         ask = prompts.continue_poem(draft_prompt(q, missing, example=False, style=opts.style), so_far, missing)
+        eta.start("draft", missing)
+        thought.begin(tr)
         more = provider.generate(ask, prompts.SYSTEM, temperature=opts.temperature + 0.1 * (attempt + 1),
                                  max_tokens=180 * missing + 200, grammar=prompts.grammar_verses(missing),
-                                 on_text=lambda s: emit("draft_text", {"text": head + "\n" + strip_think(s)}))
+                                 on_text=lambda s: emit("draft_text", {"text": head + "\n" + strip_think(s)}), **think_repair)
+        eta.end()
         seen = {_plain(v) for v in verses}
         for v in parse_poem(more)[2]:
             if _plain(v) not in seen and not copies(v, prompts.EXAMPLES.get(q.meter) if q.meter else None):
@@ -274,18 +292,24 @@ def compose(text: str, provider: Provider, opts: Options | None = None, on_event
     # 3. repair
     repairs: list[dict] = []
     t1 = time.time()
+    eta.scanned(sum(not s.verse_ok(i) for i in range(len(verses))), len(verses))
     for rnd in range(1, rounds + 1):
         broken = [i for i in range(len(verses)) if not s.verse_ok(i)]
         if not broken:
             break
+        eta.start_round(len(broken))
         emit("stage", {"stage": "repair", "label": f"Repairing broken verses (round {rnd})", "verses": broken})
         for i in broken:
             before = verse_score(s, i)
             emit("repair_start", {"verse": i, "round": rnd, "errors": describe_errors(s.verses[i])})
             prompt = repair_prompt(q if q.meter else _with_meter(q, meter), verses[i], s, i)
             best = None
-            for cand_text in provider.samples(prompt, k, prompts.SYSTEM, temperature=0.9, max_tokens=220,
-                                              grammar=prompts.grammar_verse()):
+            eta.start("repair")
+            thought.begin(tr * k)
+            candidates = provider.samples(prompt, k, prompts.SYSTEM, temperature=0.9, max_tokens=220,
+                                          grammar=prompts.grammar_verse(), **think_repair)
+            eta.end()
+            for cand_text in candidates:
                 cand = next((v for v in (parse_verse(l) for l in strip_think(cand_text).splitlines()) if v), None)
                 if not cand:
                     continue
@@ -301,25 +325,34 @@ def compose(text: str, provider: Provider, opts: Options | None = None, on_event
             repairs.append(entry)
             emit("repair_done", {**entry, "scan": scan_dict(s)})
     timings["repair"] = time.time() - t1
+    eta.no_more_repairs()
 
     # 4. checks
     flags = [{"verse": i, "blind": None, "original": originality.check(v)} for i, v in enumerate(verses)]
     if blind_on:
         t2 = time.time()
         emit("stage", {"stage": "blind", "label": "Blind re-vocalization test"})
+        eta.start("blind", len(verses))
+        thought.begin(0)
         try:
             for f, ok in zip(flags, blind_test(verses, provider, meter, s.form)):
                 f["blind"] = ok
         except ProviderError as e:
             emit("note", {"text": f"The blind re-vocalization test could not run: {e}"})
+        eta.end()
         timings["blind"] = time.time() - t2
     critic = None
     if critic_on:
         t3 = time.time()
         emit("stage", {"stage": "critic", "label": "Asking the critic"})
+        eta.start("critic")
+        thought.begin(0)
         critic = run_critic(text, verses, provider)
+        eta.end()
         timings["critic"] = time.time() - t3
     timings["total"] = time.time() - t0
+    provider.on_token = None
+    eta.remember(sum(not s.verse_ok(i) for i in range(len(verses))), thought.share())
 
     sd = scan_dict(s)
     stats = {"verses": len(verses), "meter_ok": sum(v.ok for v in s.verses), "verse_ok": sum(s.verse_ok(i) for i in range(len(verses))),
@@ -331,6 +364,31 @@ def compose(text: str, provider: Provider, opts: Options | None = None, on_event
                  s.rhyme.rawi if s.rhyme else rawi, verses, sd, flags, critic, repairs, timings, draft_text, stats)
     emit("done", res.to_dict())
     return res
+
+
+class _Thought:
+    """Counts what a model writes as it arrives: feeds the time estimate and says when it is still thinking."""
+
+    def __init__(self, emit: Event, eta: Eta):
+        self.emit, self.eta = emit, eta
+        self.budget, self.n, self.said = 0, 0, 0.0
+        self.used, self.allowed = 0, 0
+
+    def begin(self, budget: int) -> None:
+        self.budget, self.n, self.said = budget, 0, 0.0
+        self.allowed += budget
+
+    def share(self) -> float | None:
+        return self.used / self.allowed if self.allowed else None
+
+    def __call__(self, kind: str) -> None:
+        if kind == "think":
+            self.n += 1
+            self.used += 1
+            if time.time() - self.said > 1.0:
+                self.said = time.time()
+                self.emit("thinking", {"tokens": self.n, "budget": self.budget})
+        self.eta.token()
 
 
 def _with_meter(q, meter):

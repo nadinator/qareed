@@ -42,6 +42,7 @@ class GenerateIn(BaseModel):
     example: bool | None = None
     blind: bool | None = None
     critic: bool | None = None
+    think: bool = False               # models that can think first (Qwen) do so before the draft and each repair
     # The visitor's own Anthropic key, for the Claude models. Used for this poem only: it is never cached,
     # logged or written to the report, and SecretStr keeps it out of printed objects.
     api_key: SecretStr | None = Field(default=None, max_length=400)
@@ -177,19 +178,23 @@ def create_app(provider: Provider | None = None) -> FastAPI:
 
         def work():
             t0 = time.time()
-            log.info("poem requested: model %s%s, %s", p.name, " (visitor's key)" if use_own else "", body.request[:60])
+            log.info("poem requested: model %s%s%s, %s", p.name, " (visitor's key)" if use_own else "",
+                     ", thinking" if body.think and getattr(p, "thinking", None) == "optional" else "", body.request[:60])
             try:
                 if lock.locked():
                     log.info("waiting: the model is busy with another poem")
                     events.put(("note", {"text": "The model is busy with another poem; yours starts when it finishes."}))
                 with lock:
                     last, logged = [0.0], {}
+                    began: dict = {}                      # when each download started, and from how many bytes
 
                     def progress(what, done, total):      # at most a few updates a second, however fast the download
                         now = time.time()
                         if now - last[0] >= 0.4 or (total and done >= total) or done == 0:
                             last[0] = now
-                            events.put(("download", {"what": what, "done": done, "total": total}))
+                            t, b = began.setdefault(what, (now, done))
+                            left = (total - done) * (now - t) / (done - b) if total and done > b and now - t > 3 else None
+                            events.put(("download", {"what": what, "done": done, "total": total, "left": left}))
                         if what == "loading model into memory":
                             if done == 0:
                                 log.info("loading %s into memory", p.name)
@@ -207,7 +212,7 @@ def create_app(provider: Provider | None = None) -> FastAPI:
                     if not was_running and getattr(p, "local", False):
                         log.info("model ready: %s", p.describe())
                     opts = Options(count=body.verses, critic=body.critic, blind=body.blind, rounds=body.rounds,
-                                   example=body.example, style=body.style, meter=body.meter, rawi=body.rawi)
+                                   example=body.example, style=body.style, meter=body.meter, rawi=body.rawi, think=body.think)
                     before = dict(getattr(p, "usage", {}) or {})
                     res = compose(body.request, p, opts, on_event)
                     spent = _spent(p, before)
