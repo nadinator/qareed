@@ -1,147 +1,372 @@
-// The page only renders. Every model call, scan and check runs in the Python server.
-const $ = s => document.querySelector(s);
-const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
-const EXAMPLES = ["اكتب قصيدة عن حب الوطن على البحر الطويل", "اكتب أربعة أبيات عن الأم على البحر الوافر",
-  "اكتب ستة أبيات في الحكمة على البحر البسيط بقافية الراء", "اكتب أبياتًا عن المطر على البحر الكامل",
-  "اكتب قصيدة عن الصداقة على مجزوء الرمل"];
+/* Qareed web page. It only sends requests and draws answers: composing, scanning and every model call
+   happen in the Python server. Everything on the page is English except the poems themselves. */
+"use strict";
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const pct = x => (x == null || Number.isNaN(x)) ? "—" : Math.round(x * 100) + "%";
+const ar = s => `<span lang="ar" dir="rtl">${esc(s)}</span>`;
+const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+const secs = s => s < 60 ? `${Math.round(s)} s` : `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`;
 
-const LABELS = {
-  claude: "Claude، نموذج تجاري عبر API (أقوى وأسرع)",
-  local: "Qwen3.5-2B، نموذج مفتوح يعمل على الخادم",
-  openai: "نموذج متوافق مع OpenAI عبر API",
-  ollama: "نموذج محلي عبر Ollama",
+// ---------- names: English transliteration, with the Arabic in parentheses ----------
+const METER_EN = { taweel: "al-Ṭawīl", madeed: "al-Madīd", baseet: "al-Basīṭ", wafer: "al-Wāfir", kamel: "al-Kāmil",
+  hazaj: "al-Hazaj", rajaz: "al-Rajaz", ramal: "al-Ramal", saree: "al-Sarīʿ", munsareh: "al-Munsariḥ", khafeef: "al-Khafīf",
+  mudhare: "al-Muḍāriʿ", muqtadab: "al-Muqtaḍab", mujtath: "al-Mujtathth", mutakareb: "al-Mutaqārib", mutadarak: "al-Mutadārak" };
+const FORM_EN = { "تام": "full", "مجزوء": "majzūʾ", "مخلع": "mukhallaʿ", "مشطور": "mashṭūr", "منهوك": "manhūk" };
+const LETTER_EN = { "ء": "hamza", "ب": "bāʾ", "ت": "tāʾ", "ث": "thāʾ", "ج": "jīm", "ح": "ḥāʾ", "خ": "khāʾ", "د": "dāl", "ذ": "dhāl",
+  "ر": "rāʾ", "ز": "zāy", "س": "sīn", "ش": "shīn", "ص": "ṣād", "ض": "ḍād", "ط": "ṭāʾ", "ظ": "ẓāʾ", "ع": "ʿayn", "غ": "ghayn",
+  "ف": "fāʾ", "ق": "qāf", "ك": "kāf", "ل": "lām", "م": "mīm", "ن": "nūn", "ه": "hāʾ", "و": "wāw", "ي": "yāʾ", "ا": "alif" };
+const VOWEL_EN = { "\u064e": ["fatḥa", "فتحة"], "\u064f": ["ḍamma", "ضمة"], "\u0650": ["kasra", "كسرة"], "\u0652": ["sukūn", "سكون"], "?": ["no vowel mark", ""] };
+const meterName = (key, arName) => `${esc(METER_EN[key] || key)} (${ar(arName || (state.meters[key] || {}).ar || "")})`;
+const formName = f => f && f !== "تام" ? ` ${esc(FORM_EN[f] || f)} (${ar(f)})` : "";
+const letterName = ch => `${esc(LETTER_EN[ch] || ch)} (${ar(ch)})`;
+const vowelName = v => { const n = VOWEL_EN[v]; return n ? esc(n[0]) + (n[1] ? ` (${ar(n[1])})` : "") : ""; };
+
+// Foot names come vocalized ("فَعُولُنْ"); write them in Latin letters ("faʿūlun").
+const LAT = { "ف": "f", "ع": "ʿ", "ل": "l", "ن": "n", "م": "m", "س": "s", "ت": "t", "و": "w", "ي": "y", "ء": "ʾ", "ك": "k", "ر": "r", "د": "d", "ب": "b", "ق": "q", "ه": "h" };
+const SHORT = { "\u064e": "a", "\u064f": "u", "\u0650": "i" };
+function translit(s) {
+  const cs = [...String(s || "").normalize("NFC")];
+  let out = "";
+  cs.forEach((c, i) => {
+    const next = cs[i + 1];
+    if (SHORT[c]) out += SHORT[c];
+    else if (c === "\u0651") { const m = out.match(/[^aiuāīū]$/); if (m) out += m[0]; }
+    else if (c === "ا") out = out.endsWith("a") ? out.slice(0, -1) + "ā" : out + "ā";
+    else if (c === "و" && out.endsWith("u") && !SHORT[next]) out = out.slice(0, -1) + "ū";
+    else if (c === "ي" && out.endsWith("i") && !SHORT[next]) out = out.slice(0, -1) + "ī";
+    else if (LAT[c]) out += LAT[c];
+  });
+  return out;
+}
+const SYM = p => [...String(p || "")].map(c => `<span>${c === "1" ? "/" : "o"}</span>`).join("");
+
+// ---------- state ----------
+const state = { meters: {}, meterList: [], providers: [], info: null, last: null, round0: null, abort: null };
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* storage unavailable */ } },
 };
-function saveCode(c) { try { localStorage.setItem("qareed-code", c); } catch (e) {} window.qareedCode = c; }
+function saveCode(c) { try { localStorage.setItem("qareed-code", c); } catch (e) { /* ignore */ } window.qareedCode = c; }
 function loadCode() { try { return localStorage.getItem("qareed-code") || window.qareedCode || ""; } catch (e) { return window.qareedCode || ""; } }
 
-function show(v) {
-  for (const s of document.querySelectorAll(".view")) s.hidden = s.id !== "v-" + v;
-  for (const a of document.querySelectorAll("nav.tabs a")) a.toggleAttribute("aria-current", a.dataset.v === v) && a.setAttribute("aria-current", "page");
-}
-window.addEventListener("hashchange", () => show(location.hash.slice(1) || "compose"));
+const EXAMPLES = [                       // example requests: in Arabic, as the task asks
+  "اكتب قصيدة عن حب الوطن على البحر الطويل",
+  "قصيدة رثاء لصديق على البحر الكامل قافيتها الميم",
+  "اكتب ستة أبيات في الحكمة على البحر البسيط بقافية الراء",
+  "اكتب أربعة أبيات عن الأم على البحر الوافر",
+  "وصف المطر على المتقارب من خمسة أبيات",
+  "قصيدة عن الصداقة على مجزوء الرمل",
+];
 
-async function init() {
-  show(location.hash.slice(1) || "compose");
-  $("#chips").innerHTML = EXAMPLES.map(e => `<button type="button">${esc(e)}</button>`).join("");
-  $("#chips").onclick = e => { if (e.target.tagName === "BUTTON") $("#req").value = e.target.textContent; };
-  const info = await (await fetch("api/info")).json();
-  const usable = info.providers.filter(p => p.ready && (p.name !== "mock" || p.name === info.provider));
-  $("#model").textContent = usable.length > 1 ? "نموذجان للاختيار" : (info.label || "");
-  $("#provider").innerHTML = usable
-    .map(p => `<option value="${p.name}" ${p.name === info.provider ? "selected" : ""}>${esc(LABELS[p.name] || p.label)}</option>`).join("");
-  $("#critic").checked = $("#provider").value !== "local";
-  $("#provider").onchange = () => { $("#critic").checked = $("#provider").value !== "local"; };
-  const fromLink = new URLSearchParams(location.search).get("code");
-  if (fromLink) { saveCode(fromLink); history.replaceState(null, "", location.pathname + location.hash); }
-  if (info.needs_code && !loadCode()) $("#codebox").hidden = false;
-  $("#smeter").innerHTML += info.meters.map(m => `<option value="${m.key}">${esc(m.ar)}</option>`).join("");
-  $("#mtable").innerHTML = `<table class="m"><tr><th>البحر</th><th>التفعيلات</th><th>مفتاح صفي الدين الحلي</th></tr>` +
-    info.meters.map(m => `<tr><td class="mn"><b>${esc(m.ar)}</b></td><td>${esc(m.feet)}</td><td class="mn">${esc(m.miftah)}</td></tr>`).join("") + "</table>";
+// ---------- rendering a scanned poem ----------
+function footHTML(f) {
+  const name = translit(f.name);
+  if (!f.errors) return `<span class="ft" title="${esc(name)}"><span class="fl">${esc(f.letters)}</span><span class="sy">${SYM(f.got)}</span><span class="fn">${esc(name)}</span></span>`;
+  const allowed = f.allowed.map(translit).join(" or ");
+  return `<span class="ft err" title="expected ${esc(allowed)}"><span class="fl">${esc(f.letters) || "—"}</span><span class="sy">${SYM(f.got) || "∅"}</span><span class="fn">expected ${esc(name)}</span></span>`;
 }
-
-function feet(h) {
-  return h.feet.map(f => f.errors
-    ? `<span class="f e" title="جاءت ${esc(f.got)}">✗ ${esc(f.allowed.slice(0, 2).join(" / "))}</span>`
-    : `<span class="f ${f.zihaf ? "z" : ""}">${esc(f.name)}</span>`).join("");
+function rhymeIssue(c) {
+  if (c.kind === "none") return "No rhyme found at the end of this verse";
+  if (c.kind === "rawi") return `Rhyme letter is ${letterName(c.got)}, not ${letterName(c.want)}`;
+  if (c.kind === "vowel") return `Rhyme vowel is ${vowelName(c.got)}, not ${vowelName(c.want)}: iqwāʾ (${ar("إقواء")})`;
+  if (c.kind === "ridf") return `The long vowel before the rhyme letter (ridf, ${ar("ردف")}) differs from the other verses`;
+  if (c.kind === "repeat") return `Repeats the rhyme word of verse ${c.verse}: īṭāʾ (${ar("إيطاء")})`;
+  return esc(c.kind);
 }
+function verseHTML(v, i, extra) {
+  const notes = [];
+  const broken = v.hemis.map((h, k) => h.feet.some(f => f.errors) || h.cost > 0 ? (k ? `second half (ʿajuz, ${ar("العجز")})` : `first half (ṣadr, ${ar("الصدر")})`) : "").filter(Boolean);
+  if (broken.length) notes.push(`<span class="e">Meter breaks in the ${broken.join(" and the ")}</span>`);
+  const codes = extra.rhyme && extra.rhyme.codes ? extra.rhyme.codes[i] || [] : [];
+  codes.forEach(c => notes.push(`<span class="e">${rhymeIssue(c)}</span>`));
+  if (extra.repaired && extra.repaired.has(i)) notes.push('<span class="g">Rewritten after scanning</span>');
+  const fl = extra.flags && extra.flags[i];
+  if (fl && fl.original && fl.original.flagged) notes.push(`<span class="e">${fl.original.exact ? "A half-verse matches a verse in the corpus" : "Very close to verses in the corpus"}</span>`);
+  if (fl && fl.blind === false && v.ok) notes.push('<span class="e">Breaks the meter when vocalized again without being told the meter</span>');
+  const bad = !v.verse_ok;
+  return `<div class="verse${bad ? " bad" : ""}" data-i="${i}" dir="rtl"><span class="num" aria-label="Verse ${i + 1}">${i + 1}</span>` +
+    v.hemis.map((h, k) => `<div class="hemi ${k ? "a" : "s"}"><span class="txt" lang="ar">${esc(h.text)}</span><div class="feet">${h.feet.map(footHTML).join("")}</div></div>`).join("") +
+    (notes.length ? `<div class="vnote">${notes.join("")}</div>` : "") + "</div>";
+}
+function scoreHTML(k, v, s, cls) { return `<div class="sc ${cls || ""}"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${s || ""}</div></div>`; }
 
-function poemHTML(scan, opts = {}) {
-  const flags = opts.flags || [];
+function renderSheet(title, scan, opt = {}) {
+  const n = scan.verses.length, okN = scan.verses.filter(v => v.verse_ok).length;
   const rh = scan.rhyme;
-  const verses = scan.verses.map((v, i) => {
-    const fl = flags[i] || {};
-    const st = v.verse_ok ? ["ok", "✓"] : !v.ok ? ["bad", "✗"] : ["warn", "~"];
-    const tags = v.errors.map(e => `<span class="e">${esc(e)}</span>`);
-    if (rh && rh.per[i].length) tags.push(`<span class="w">القافية: ${esc(rh.per[i].join("، "))}</span>`);
-    if (fl.blind === false && v.ok) tags.push(`<span class="w">⚑ لا يستقيم إلا بهذا الشكل: راجع الحركات</span>`);
-    if (fl.original && fl.original.flagged) tags.push(`<span class="e">≈ قريب من بيت في المدوّنة</span>`);
-    const cells = v.hemis.map(h => `<div><div class="h">${esc(h.text)}</div><div class="feet">${feet(h)}</div><div class="arudi">${esc(h.arudi)}</div></div>`).join("");
-    return `<div class="verse">${cells}<div class="st ${st[0]}">${st[1]}</div>${tags.length ? `<div class="tags">${tags.join("")}</div>` : ""}</div>`;
-  }).join("");
-  const meta = `<b>${esc(scan.meter_ar)}${scan.form === "تام" ? "" : " " + esc(scan.form)}</b>` +
-    (rh ? ` · الروي ${esc(rh.rawi_name)} ${esc(rh.vowel_name)}` : "") + `<br><span class="poem-font">${esc(scan.miftah)}</span>`;
-  return `<div class="poem">${opts.title ? `<h2>${esc(opts.title)}</h2>` : ""}<p class="meta">${meta}</p>${verses}</div>`;
+  let h = `<h2 lang="ar" dir="rtl">${esc(title || "قصيدة")}</h2>`;
+  if (opt.tag) h += `<span class="sample-tag">${esc(opt.tag)}</span>`;
+  h += `<div class="meta"><span>Meter <b>${meterName(scan.meter, scan.meter_ar)}${formName(scan.form)}</b></span>` +
+    (rh ? `<span>Rhyme <b>${letterName(rh.rawi)}</b>${rh.vowel && rh.vowel !== "?" ? ", with " + vowelName(rh.vowel) : ""}</span>` : "") +
+    `<span>${plural(n, "verse")}</span></div>`;
+  h += scan.verses.map((v, i) => verseHTML(v, i, { rhyme: rh, repaired: opt.repaired, flags: opt.flags })).join("");
+  const sc = [];
+  const draftOk = opt.round0 ? opt.round0.verses.filter(v => v.verse_ok).length : null;
+  sc.push(scoreHTML("Meter", `${okN}/${n}`, draftOk != null && opt.final ? `${draftOk}/${n} in the draft` : "verses that scan", okN === n ? "good" : "badv"));
+  if (rh) sc.push(scoreHTML("Rhyme", pct(rh.consistency), "same letter and vowel", rh.consistency === 1 ? "good" : "badv"));
+  sc.push(scoreHTML("Vowel marks", pct(scan.coverage), "letters that carry one"));
+  if (opt.flags) {
+    const bl = opt.flags.filter(f => f.blind != null);
+    if (bl.length) sc.push(scoreHTML("Blind test", pct(bl.filter(f => f.blind).length / bl.length), "still scans when re-vocalized", bl.every(f => f.blind) ? "good" : ""));
+    const bad = opt.flags.filter(f => f.original && f.original.flagged).length;
+    sc.push(scoreHTML("Originality", bad ? `${bad} flagged` : "clean", "against 55,440 corpus verses", bad ? "badv" : "good"));
+  }
+  if (opt.critic && opt.critic.mean) sc.push(scoreHTML("Critic", opt.critic.mean.toFixed(1) + "/5", "meaning, imagery, coherence, language, originality"));
+  if (opt.timings && opt.timings.total) sc.push(scoreHTML("Time", secs(opt.timings.total), ["draft", "repair", "blind", "critic"].filter(k => opt.timings[k]).map(k => `${k} ${secs(opt.timings[k])}`).join(" · ")));
+  h += `<div class="scores">${sc.join("")}</div>`;
+  if (opt.critic && opt.critic.comment) {
+    const c = opt.critic;
+    h += `<div class="critic"><b>Critic:</b> ${esc(c.comment)}` + (c.errors && c.errors.length ? `<ul>${c.errors.map(e => `<li>${esc(e)}</li>`).join("")}</ul>` : "") + "</div>";
+  }
+  $("sheet").innerHTML = h;
+  state.last = { title, verses: scan.verses.map(v => v.hemis.map(x => x.text)) };
+  renderMeterCard(scan.meter);
+}
+function renderDraft(text) {
+  const lines = String(text).split("\n");
+  let title = "";
+  const verses = [];
+  lines.forEach((l, i) => {
+    const t = l.trim();
+    if (t.startsWith("العنوان")) { title = t.split(":").slice(1).join(":").trim(); return; }
+    if (t.startsWith("البحر")) return;
+    const parts = t.split("|").map(x => x.trim()).filter(Boolean);
+    const done = i < lines.length - 1;                         // the last line may still be arriving
+    if (parts.length === 2 && done) verses.push(parts);
+  });
+  if (!title && !verses.length) return;
+  state.draftTitle = title;
+  $("sheet").innerHTML = `<h2 lang="ar" dir="rtl">${esc(title || "…")}</h2><span class="sample-tag">Draft, not scanned yet</span>` +
+    verses.map((v, i) => `<div class="verse pending" dir="rtl"><span class="num">${i + 1}</span><div class="hemi s"><span class="txt" lang="ar">${esc(v[0])}</span></div><div class="hemi a"><span class="txt" lang="ar">${esc(v[1])}</span></div></div>`).join("");
+}
+function renderMeterCard(key) {
+  const m = key && state.meters[key];
+  if (!m) { $("meterCard").innerHTML = '<div class="mt">Pick a meter or name one in the request, or let the model choose and the checker identify it.</div>'; return; }
+  $("meterCard").innerHTML = `<div class="mn">${meterName(m.key, m.ar)}</div><div class="mf" lang="ar" dir="rtl">${esc(m.miftah)}</div>` +
+    `<div class="mt">Feet: ${m.foot_names.map(translit).join(" · ")}</div><div class="mt">Rhythm of one half: ${esc(m.pattern.map(p => p.replace(/1/g, "/").replace(/0/g, "o")).join("  "))}</div>`;
 }
 
-function steps() {
-  const ul = $("#steps"); ul.innerHTML = "";
-  let cur = null;
-  return {
-    start(text) { if (cur) cur.className = "done"; cur = document.createElement("li"); cur.className = "run"; cur.innerHTML = esc(text); ul.append(cur); return cur; },
-    note(text) { if (cur) cur.insertAdjacentHTML("beforeend", ` <small>${esc(text)}</small>`); },
-    end(ok = true) { if (cur) cur.className = ok ? "done" : "fail"; cur = null; },
-  };
+// ---------- talking to the server ----------
+async function api(path, body) {
+  const r = await fetch(path, { method: body ? "POST" : "GET", headers: { "Content-Type": "application/json", "X-Access-Code": loadCode() },
+    body: body ? JSON.stringify(body) : undefined });
+  if (!r.ok) throw await httpError(r);
+  return r.json();
 }
-
-async function sse(url, body, on) {
-  const r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json", "X-Access-Code": loadCode()}, body: JSON.stringify(body)});
-  if (r.status === 401) { $("#codebox").hidden = false; throw new Error("أدخل رمز الدخول الموجود في الرابط الذي وصلك، ثم أعد المحاولة."); }
-  if (r.status === 429) throw new Error("وصل الموقع إلى الحد الأقصى من القصائد لهذه الساعة. أعد المحاولة لاحقًا.");
-  if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
+async function httpError(r) {
+  let detail = "";
+  try { detail = (await r.json()).detail; } catch (e) { /* not JSON */ }
+  if (r.status === 401) { $("codebox").hidden = false; $("codeMsg").textContent = "Enter the access code from your link, then try again."; return new Error("This site needs the access code from your link."); }
+  if (r.status === 429) return new Error("The hourly limit for this site was reached. Please try again later.");
+  return new Error(typeof detail === "string" && detail ? detail : `The server answered ${r.status}.`);
+}
+async function stream(path, body, onEvent, signal) {
+  const r = await fetch(path, { method: "POST", signal, headers: { "Content-Type": "application/json", "X-Access-Code": loadCode() }, body: JSON.stringify(body) });
+  if (!r.ok) throw await httpError(r);
   const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
   let buf = "";
   for (;;) {
-    const {value, done} = await reader.read();
+    const { value, done } = await reader.read();
     if (done) break;
     buf += value;
-    let i;
-    while ((i = buf.indexOf("\n\n")) >= 0) {
-      const chunk = buf.slice(0, i); buf = buf.slice(i + 2);
-      const ev = /^event: (.*)$/m.exec(chunk), data = /^data: (.*)$/m.exec(chunk);
-      if (ev && data) on(ev[1], JSON.parse(data[1]));
+    let k;
+    while ((k = buf.indexOf("\n\n")) >= 0) {
+      const chunk = buf.slice(0, k); buf = buf.slice(k + 2);
+      let ev = "message", data = "";
+      chunk.split("\n").forEach(line => { if (line.startsWith("event:")) ev = line.slice(6).trim(); else if (line.startsWith("data:")) data += line.slice(5).trim(); });
+      if (data) onEvent(ev, JSON.parse(data));
     }
   }
 }
 
-$("#gen").onsubmit = async e => {
-  e.preventDefault();
-  const go = $("#go"); go.disabled = true;
-  if ($("#code").value.trim()) saveCode($("#code").value.trim());
-  const st = steps(), draft = $("#draft"), out = $("#result");
-  out.innerHTML = ""; draft.hidden = true;
-  let dl = null;
-  try {
-    await sse("api/generate", {request: $("#req").value, verses: +$("#verses").value || null, provider: $("#provider").value || null,
-                                critic: $("#critic").checked, blind: $("#blind").checked}, (kind, d) => {
-      if (kind === "request") st.start(`الطلب: ${d.meter_ar || "يختار النموذج البحر"} · ${d.rawi_name ? "الروي " + d.rawi_name : "يختار النموذج القافية"} · ${d.count} أبيات`), st.end();
-      else if (kind === "download") { if (!dl) { st.start("تنزيل النموذج المحلي (مرة واحدة)"); dl = document.createElement("progress"); $("#steps").append(dl); }
-                                     if (d.total) { dl.max = d.total; dl.value = d.done; } }
-      else if (kind === "stage") st.start(d.label);
-      else if (kind === "draft_text") { draft.hidden = false; draft.textContent = d.text; draft.scrollTop = draft.scrollHeight; }
-      else if (kind === "scan") { st.note(`${d.scan.verses.filter(v => v.verse_ok).length}/${d.scan.verses.length} سليمة`); out.innerHTML = poemHTML(d.scan); }
-      else if (kind === "repair_done") { st.note(`البيت ${d.verse + 1}: ${d.accepted ? "أُصلح" : "أُبقي"}`); out.innerHTML = poemHTML(d.scan); }
-      else if (kind === "note") st.note(d.text);
-      else if (kind === "error") { st.end(false); out.innerHTML = `<p class="err">${esc(d.message)}</p>`; }
-      else if (kind === "done") { st.end(); draft.hidden = true; out.innerHTML = resultHTML(d); }
-    });
-  } catch (err) { st.end(false); out.innerHTML = `<p class="err">${esc(err.message)}</p>`; }
-  go.disabled = false;
-};
-
-const LEGEND = `<p class="note legend"><span class="ok">✓</span> البيت سليم الوزن والقافية ·
-  <span class="warn">~</span> الوزن سليم والقافية مختلفة · <span class="bad">✗</span> في البيت تفعيلة مكسورة ·
-  ⚑ يستقيم الوزن بهذا الشكل فقط، فراجع الحركات · ≈ قريب من بيت في مدوّنة الشعر.<br>
-  تحت كل شطر تفعيلاته: <span class="ok">الأخضر</span> تفعيلة سليمة، و<span class="warn">الكهرماني</span> زحاف جائز،
-  و<span class="bad">الأحمر</span> مكسورة، وتحتها الكتابة العروضية للشطر.</p>`;
-
-function resultHTML(r) {
-  const s = r.stats, pct = x => Math.round(100 * x) + "%";
-  let h = poemHTML(r.scan, {title: r.title, flags: r.flags});
-  h += `<div class="stats"><div><b>${s.verse_ok}/${s.verses}</b>أبيات سليمة الوزن والقافية</div><div><b>${pct(s.rhyme_consistency)}</b>اتساق القافية</div>
-    <div><b>${s.repairs_accepted}/${s.repairs_tried}</b>إصلاحات مقبولة</div><div><b>${s.blind_review}</b>للمراجعة ⚑</div>
-    <div><b>${Math.round(r.timings.total)}s</b>${esc(r.provider)}</div></div>`;
-  if (r.critic && r.critic.mean) h += `<div class="critic"><b>الناقد: ${r.critic.mean.toFixed(1)}/5</b> ${esc(r.critic.comment)}<ul>${r.critic.errors.map(e => `<li>${esc(e)}</li>`).join("")}</ul></div>`;
-  h += LEGEND;
-  return h;
+// ---------- compose ----------
+function fillSelect(sel, items, first) {
+  sel.innerHTML = (first ? `<option value="">${esc(first)}</option>` : "") + items.map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join("");
+}
+const steps = $("steps");
+function uiStep(label) {
+  const li = document.createElement("li"), t0 = Date.now();
+  li.className = "run"; li.innerHTML = `<span>${esc(label)}…</span><span class="t"></span>`; steps.appendChild(li);
+  const tick = setInterval(() => { li.querySelector(".t").textContent = secs((Date.now() - t0) / 1000); }, 1000);
+  const end = (cls, text) => { clearInterval(tick); li.className = cls; li.querySelector("span").textContent = label + (text ? ": " + text : ""); li.querySelector(".t").textContent = secs((Date.now() - t0) / 1000); };
+  return { done: t => end("done", t), fail: t => end("fail", t), stop: () => clearInterval(tick) };
+}
+function localHints() {
+  const p = state.providers.find(x => x.name === $("optProvider").value);
+  const local = !!(p && p.local);
+  $("exNote").textContent = local ? "Off by default here: small models tend to copy it." : "";
+  $("blindNote").textContent = local ? "Adds a minute or more with a model on this machine." : "";
+  $("criticNote").textContent = local ? "Adds a minute or more with a model on this machine." : "";
+  $("optEx").checked = !local; $("optBlind").checked = !local; $("optCritic").checked = !local;
+  $("optRounds").value = local ? "1" : "2";
 }
 
-$("#scanf").onsubmit = async e => {
+$("composeForm").addEventListener("submit", async e => {
   e.preventDefault();
-  const out = $("#sresult");
-  const r = await fetch("api/scan", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({text: $("#stext").value, meter: $("#smeter").value || null})});
-  const d = await r.json();
-  if (!r.ok) { out.innerHTML = `<p class="err">${esc(d.detail)}</p>`; return; }
-  out.innerHTML = poemHTML(d) + `<p class="note">أقرب البحور: ${d.ranking.slice(0, 3).map(x => `${esc(x.ar)} (${x.cost})`).join(" · ")}</p>`;
-};
+  if (state.abort) return;
+  if ($("code").value.trim()) saveCode($("code").value.trim());
+  const body = {
+    request: $("req").value.trim(), provider: $("optProvider").value || null,
+    meter: $("optMeter").value || null, rawi: $("optRawi").value || null,
+    verses: $("optCount").value ? Math.max(2, Math.min(12, +$("optCount").value)) : null,
+    rounds: +$("optRounds").value, style: $("optStyle").value,
+    example: $("optEx").checked, blind: $("optBlind").checked, critic: $("optCritic").checked,
+  };
+  if (body.request.length < 2) { $("req").focus(); return; }
+  steps.innerHTML = "";
+  state.abort = new AbortController();
+  $("goBtn").disabled = true; $("stopBtn").hidden = false;
+  $("sheet").innerHTML = '<div class="empty">The model is writing the draft. On this server that takes about a minute.</div>';
+  let cur = null, scan = null, title = "", repaired = new Set();
+  state.draftTitle = "";
+  const step = label => { if (cur) cur.done(); cur = uiStep(label); };
+  try {
+    await stream("api/generate", body, (ev, d) => {
+      if (ev === "request") {
+        const bits = [d.meter ? meterName(d.meter, d.meter_ar) : "meter: the model picks", d.rawi ? "rhyme " + letterName(d.rawi) : "rhyme: the model picks", plural(d.count, "verse")];
+        const li = document.createElement("li"); li.className = "done"; li.innerHTML = `<span>Request read: ${bits.join(" · ")}</span>`; steps.appendChild(li);
+        if (d.meter) renderMeterCard(d.meter);
+      } else if (ev === "download") {
+        if (!cur || !cur.download) { step("Getting the model ready"); cur.download = true; }
+      } else if (ev === "stage") {
+        step(d.label);
+      } else if (ev === "draft_text") {
+        renderDraft(d.text);
+      } else if (ev === "scan") {
+        scan = d.scan; state.round0 = d.scan;
+        const ok = scan.verses.filter(v => v.verse_ok).length;
+        if (cur) cur.done(`${ok} of ${scan.verses.length} verses scan`); cur = null;
+        title = state.draftTitle || title;
+        renderSheet(title, scan, { repaired, round0: state.round0 });
+      } else if (ev === "repair_start") {
+        document.querySelectorAll("#sheet .verse").forEach(el => el.classList.toggle("pending", +el.dataset.i === d.verse));
+      } else if (ev === "repair_done") {
+        if (d.accepted) repaired.add(d.verse);
+        scan = d.scan; renderSheet(title, scan, { repaired, round0: state.round0 });
+      } else if (ev === "note") {
+        const li = document.createElement("li"); li.innerHTML = `<span>${esc(d.text)}</span>`; steps.appendChild(li);
+      } else if (ev === "done") {
+        if (cur) cur.done(); cur = null;
+        const rep = new Set((d.repairs || []).filter(r => r.accepted).map(r => r.verse));
+        renderSheet(d.title, d.scan, { repaired: rep, round0: state.round0, flags: d.flags, critic: d.critic, timings: d.timings, final: true });
+        const li = document.createElement("li"); li.className = "done"; li.innerHTML = `<span>Finished</span><span class="t">${secs(d.timings.total)}</span>`; steps.appendChild(li);
+        const h = store.get("qareed.poems.v2", []); h.unshift({ at: Date.now(), request: body.request, title: d.title, verses: d.verses }); store.set("qareed.poems.v2", h.slice(0, 20));
+      } else if (ev === "error") {
+        throw new Error(d.message);
+      }
+    }, state.abort.signal);
+  } catch (err) {
+    const msg = err.name === "AbortError" ? "Stopped." : err.message;
+    if (cur) cur.fail(msg); else uiStep("Stopped").fail(msg);
+    if (!scan) $("sheet").innerHTML = `<div class="empty err">${esc(msg)}</div>`;
+  } finally {
+    state.abort = null; $("goBtn").disabled = false; $("stopBtn").hidden = true;
+  }
+});
+$("stopBtn").addEventListener("click", () => state.abort && state.abort.abort());
 
-init();
+function poemText() {
+  if (!state.last) return "";
+  return (state.last.title ? state.last.title + "\n\n" : "") + state.last.verses.map(v => v.join("    ")).join("\n");
+}
+$("copyBtn").addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText(poemText()); $("copyBtn").textContent = "Copied"; } catch (e) { $("copyBtn").textContent = "Could not copy"; }
+  setTimeout(() => { $("copyBtn").textContent = "Copy the poem"; }, 1600);
+});
+$("scanToggle").addEventListener("click", () => {
+  const off = $("sheet").classList.toggle("hide-scan");
+  $("scanToggle").textContent = off ? "Show scansion" : "Hide scansion";
+});
+$("exChips").innerHTML = EXAMPLES.map(t => `<button type="button" lang="ar" dir="rtl">${esc(t)}</button>`).join("");
+$("exChips").addEventListener("click", e => { const b = e.target.closest("button"); if (b) { $("req").value = b.textContent; } });
+$("optMeter").addEventListener("change", () => renderMeterCard($("optMeter").value));
+$("optProvider").addEventListener("change", localHints);
+
+// ---------- meters ----------
+function renderMeters() {
+  $("meterGrid").innerHTML = state.meterList.map(m => `<div class="mcard"><h3>${meterName(m.key, m.ar)}</h3>` +
+    `<div class="ff" lang="ar" dir="rtl">${esc(m.feet)}</div><div class="fm">${m.foot_names.map(translit).join(" · ")}</div><div class="sy">${esc(m.pattern.map(p => p.replace(/1/g, "/").replace(/0/g, "o")).join("  "))}</div>` +
+    `<div class="mk" lang="ar" dir="rtl">${esc(m.miftah)}</div>` +
+    `<div class="fm">Forms: ${m.forms.map(f => esc(FORM_EN[f] || f) + " (" + ar(f) + ")").join(", ")}</div></div>`).join("");
+}
+
+// ---------- method ----------
+function renderMethod(d) {
+  const B = d.buckets, full = B["full (≥0.70)"];
+  const bar = (name, v, cls) => `<div class="hbar ${cls || ""}"><span>${name}</span><span class="bar"><i style="width:${(v * 100).toFixed(1)}%"></i></span><span>${(v * 100).toFixed(1)}%</span></div>`;
+  $("methodBody").innerHTML = `
+  <div class="big">
+    ${scoreHTML("Meter identified, fully vocalized held-out verses", (full.top1 * 100).toFixed(1) + "%", `n = ${full.n}, MetRec test split, no training`)}
+    ${scoreHTML("Verses accepted as their labelled meter", (full.pass * 100).toFixed(1) + "%", "exact scan, zero broken feet")}
+    ${scoreHTML("False acceptance", (full.fa * 100).toFixed(1) + "%", "scans as another meter")}
+    ${scoreHTML("Gold verses and meter keys", `${d.gold.pass}/${d.gold.total}`, "16 al-Ḥillī keys and 20 classical verses")}
+  </div>
+  <h3>The model on this server</h3>
+  <p>The site runs Qwen3.5-2B, an open model, on the server's own processor with llama.cpp, so nothing is sent to an outside AI service. A model this small writes about 6 to 10 tokens a second on two processor cores, and one fully vocalized verse is about 60 tokens, so a four-verse poem takes one to two minutes. Four settings keep it at that. A grammar makes the model answer in the exact verse format, with no explanations. Its instructions are short and name the meter without listing its feet, because a model this size copies the feet (or an example verse) instead of writing a poem; verses made of foot names are rejected and the draft is asked for again. Repairs are limited to one round of two candidates per broken verse. The blind test and critic are off unless you tick them. </p>
+  <p>The model menu also offers bigger open Qwen models when the machine has the memory for them: Qwen3.5-4B (2.7 GB download, about 8 GB of memory), Qwen3.5-9B (5.7 GB, 12 GB) and Qwen3.6-35B-A3B (22 GB, 32 GB). The last is a mixture-of-experts model that uses about 3B of its 35B parameters for each token, so it runs much faster than its size suggests. Each is downloaded the first time it is chosen, and only one is loaded at a time. The 2B and 4B models get the short instructions; the 9B and 35B models get the full meter specification. A model through an API (Claude, OpenAI or Ollama) also works.</p>
+  <h3>The prosody engine</h3>
+  <p>It rewrites each half-verse in arudi writing, where what is pronounced is written: shadda doubles a letter, tanwīn adds a nūn, the connecting hamza (hamzat al-waṣl, ${ar("همزة الوصل")}) drops inside a line, the sun-letter lām assimilates, hidden long vowels are restored, the silent alif after the plural wāw is removed, and the last vowel of the verse is lengthened (ishbāʿ, ${ar("إشباع")}).</p>
+  <p>The resulting voweled/silent sequence is aligned against every form of the 16 meters, full and shortened, with their licensed variations (ziḥāfāt, ${ar("زحافات")}, and ʿilal, ${ar("علل")}), as an approximate match with edit costs. The alignment says which foot broke, what was expected and what arrived, and the repair prompt sends exactly that back to the model.</p>
+  <h3>Held-out results</h3>
+  ${Object.entries(B).map(([k, v]) => bar(`${k.replace("full", "Fully vocalized").replace("partial", "Partly vocalized").replace("sparse", "Barely vocalized")} · n=${v.n}`, v.top1)).join("")}
+  <p class="note">Top-1 meter identification by how much of each verse carries vowel marks. That is why the model is always asked for full vocalization.</p>
+  <div class="scroll"><table><thead><tr><th>Meter</th><th>Verses</th><th>Top-1</th><th>Accepted</th></tr></thead><tbody>${Object.entries(d.perMeter).sort((a, b) => b[1].n - a[1].n).map(([k, v]) => `<tr><td>${meterName(k)}</td><td>${v.n}</td><td>${(v.top1 * 100).toFixed(0)}%</td><td>${(v.pass * 100).toFixed(0)}%</td></tr>`).join("")}</tbody></table></div>
+  <h3>Why the engine and not a trained classifier</h3>
+  <p>Meter is a property of the syllable sequence, which bag-of-n-gram models barely see. Baselines trained on MetRec, all on text with the vowel marks removed, against a published sequence model and the engine:</p>
+  ${d.classifiers.map(c => bar(esc(c.name), c.acc, c.me ? "me" : "")).join("")}
+  <h3>How quality is measured</h3>
+  <ul>
+    <li><b>Meter</b>: share of verses whose two halves both scan with zero broken feet, in the draft and after repair.</li>
+    <li><b>Rhyme</b>: the same rhyme letter (rawī, ${ar("رويّ")}) and vowel in every verse, a consistent ridf, and no repeated rhyme word (īṭāʾ, ${ar("إيطاء")}).</li>
+    <li><b>Blind re-vocalization</b>: the vowel marks are removed and the model adds them again without being told the meter. A verse that still scans was not forced by bent case endings.</li>
+    <li><b>Originality</b>: a half-verse identical to one in the 55,440-verse corpus, or half its word 4-grams found there, is flagged as borrowed.</li>
+    <li><b>Critic</b>: the model scores topic, imagery, coherence, language and originality from 1 to 5. Treat it as a screening signal; the final check is a human reader.</li>
+  </ul>
+  <h3>Known limits</h3>
+  <ul>
+    <li>Words split across the two halves (tadwīr, ${ar("تدوير")}), very rare variations and ambiguous unvocalized endings are not modelled.</li>
+    <li>Scansion trusts the vowel marks; the blind test and the critic exist to catch vowels bent to fit.</li>
+    <li>A 2-billion-parameter model often breaks the meter and sometimes repeats famous lines; the engine flags both, but it cannot make the wording better.</li>
+  </ul>`;
+}
+
+// ---------- routing and start ----------
+const VIEWS = ["compose", "meters", "method"];
+function route() {
+  const v = VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "compose";
+  VIEWS.forEach(x => { $("v-" + x).hidden = x !== v; });
+  document.querySelectorAll("nav.tabs a").forEach(a => { if (a.dataset.v === v) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
+}
+addEventListener("hashchange", route);
+
+(async function start() {
+  const fromLink = new URLSearchParams(location.search).get("code");
+  if (fromLink) { saveCode(fromLink); history.replaceState(null, "", location.pathname + location.hash); }
+  route();
+  try {
+    const info = await api("api/info");
+    state.info = info;
+    state.meterList = info.meters; info.meters.forEach(m => { state.meters[m.key] = m; });
+    state.providers = info.providers.filter(p => p.ready && (p.name !== "mock" || info.provider === "mock"));
+    fillSelect($("optMeter"), info.meters.map(m => [m.key, `${METER_EN[m.key]} (${m.ar})`]), "From the request, or automatic");
+    fillSelect($("optRawi"), info.letters.filter(c => !"اوي".includes(c)).map(c => [c, `${LETTER_EN[c] || c} (${c})`]), "From the request, or automatic");
+    const LABELS = state.labels = { claude: "Claude (Anthropic API)", openai: "OpenAI-compatible API", ollama: "Ollama on this machine", mock: "Mock model (canned answers, for tests)" };
+    fillSelect($("optProvider"), state.providers.map(p => [p.name, LABELS[p.name] || p.label]));
+    if (info.provider && state.providers.some(p => p.name === info.provider)) $("optProvider").value = info.provider;
+    const sel = () => state.providers.find(p => p.name === $("optProvider").value);
+    const note = () => { const p = sel(); $("availNote").textContent = !p ? "No model is set up on this server." : p.local && !p.downloaded ? `The first poem with ${p.label.split(" (")[0]} downloads ${p.download_gb} GB, which takes a few minutes. Bigger models write better verse but take longer per poem.` : ""; };
+    $("optProvider").addEventListener("change", note);
+    note();
+    $("goBtn").disabled = !state.providers.length;
+    if (info.needs_code && !loadCode()) $("codebox").hidden = false;
+    localHints();
+    renderMeters();
+    const s = info.sample;
+    const scan = await api("api/scan", { text: s.verses.map(v => v.join(" | ")).join("\n"), meter: s.meter });
+    if (!state.last) renderSheet(s.title, scan, { tag: "A prepared example for the first request, not generated in this session" });
+  } catch (e) {
+    $("availNote").textContent = e.message;
+    $("sheet").innerHTML = `<div class="empty err">${esc(e.message)}</div>`;
+  }
+  fetch("static/method_data.json").then(r => r.json()).then(renderMethod).catch(() => { $("methodBody").innerHTML = "<p>The results file could not be loaded.</p>"; });
+})();

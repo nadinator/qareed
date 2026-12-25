@@ -52,6 +52,7 @@ class RhymeReport:
     ha_wasl: bool
     consistency: float
     per: list[list[str]] = field(default_factory=list)
+    codes: list[list[dict]] = field(default_factory=list)   # the same issues, structured, for the web page
 
 
 def analyse_rhyme(last_hemistichs: list[tuple[list[Unit], str]], want_rawi: str | None = None) -> RhymeReport | None:
@@ -75,21 +76,29 @@ def analyse_rhyme(last_hemistichs: list[tuple[list[Unit], str]], want_rawi: str 
     vowel = vowels.most_common(1)[0][0] if vowels else "?"
     alif_ridf = sum(1 for r in valid if r["ridf"] == "ا")
     per: list[list[str]] = []
+    codes: list[list[dict]] = []
     for i, r in enumerate(rs):
         issues: list[str] = []
+        found: list[dict] = []
         if not r:
             per.append(["لا قافية"])
+            codes.append([{"kind": "none"}])
             continue
         g = get(r)
         if g["rawi"] != rawi:
             issues.append(f"الروي {LETTER_NAMES.get(g['rawi'], g['rawi'])} بدل {LETTER_NAMES.get(rawi, rawi)}")
+            found.append({"kind": "rawi", "got": g["rawi"], "want": rawi})
         elif g["vowel"] != vowel and "?" not in (g["vowel"], vowel):
             issues.append(f"حركة الروي {VOWEL_NAME.get(g['vowel'], '')} بدل {VOWEL_NAME.get(vowel, '')} (إقواء)")
+            found.append({"kind": "vowel", "got": g["vowel"], "want": vowel})
         if 0 < alif_ridf < len(valid) and (r["ridf"] == "ا") != (alif_ridf * 2 > len(valid)):
             issues.append("اختلاف الردف")
+            found.append({"kind": "ridf"})
         dup = next((j for j in range(i) if rs[j] and rs[j]["word"] and rs[j]["word"] == r["word"]), None)
         if dup is not None:
             issues.append(f"تكرار كلمة القافية مع البيت {dup + 1} (إيطاء)")
+            found.append({"kind": "repeat", "verse": dup + 1})
         per.append(issues)
+        codes.append(found)
     return RhymeReport(rawi, LETTER_NAMES.get(rawi, rawi), vowel, VOWEL_NAME.get(vowel, ""), use_alt,
-                       sum(1 for p in per if not p) / len(per), per)
+                       sum(1 for p in per if not p) / len(per), per, codes)

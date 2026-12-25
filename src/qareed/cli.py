@@ -69,11 +69,11 @@ class Downloads:
 
 
 def prepare(provider) -> None:
-    if provider.name == "local":
+    if getattr(provider, "local", False):
         from .providers.llamacpp import binary_cached, model_cached
-        if not (binary_cached() and model_cached()):
-            console.print(ui.step(True, "First run: fetching the local model",
-                                  "(Qwen3.5-2B, about 1.3 GB, once; later runs work offline)"))
+        if not (binary_cached() and model_cached(provider.spec)):
+            console.print(ui.step(True, f"First use of {provider.spec.title}: downloading it",
+                                  f"(about {provider.spec.download_gb:g} GB, once; later runs work offline)"))
     d = Downloads()
     try:
         t = time.time()
@@ -215,10 +215,10 @@ def scan_and_show(lines: list[str], meter: Optional[str] = None):
 
 @app.command("write")
 def cmd_write(request: list[str] = typer.Argument(..., help="the request, in Arabic"),
-              provider: Optional[str] = typer.Option(None, "--provider", "-p", help="auto, local, claude, openai, ollama, mock"),
+              provider: Optional[str] = typer.Option(None, "--provider", "-p", help="auto, local (Qwen3.5-2B), qwen-4b, qwen-9b, qwen-35b, claude, openai, ollama, mock"),
               verses: Optional[int] = typer.Option(None, "--verses", "-n"),
               critic: Optional[bool] = typer.Option(None, "--critic/--no-critic"),
-              blind: bool = typer.Option(True, "--blind/--no-blind"),
+              blind: Optional[bool] = typer.Option(None, "--blind/--no-blind"),
               as_json: bool = typer.Option(False, "--json", help="print the result as JSON")):
     """Write one poem and exit."""
     p = get_provider(provider)
@@ -270,7 +270,10 @@ def cmd_doctor():
     t.add_row(good(sys.version_info >= (3, 10)), f"Python {pf.python_version()} on {pf.system()} {pf.machine()}")
     t.add_row(good(bool(platform_suffix())), f"llama.cpp build for this machine: {platform_suffix() or 'none (use Docker or Ollama)'}")
     t.add_row(good(binary_cached()), "llama.cpp runtime downloaded")
-    t.add_row(good(model_cached()), f"local model downloaded ({config.LOCAL_MODEL_REPO} {config.LOCAL_MODEL_QUANT})")
+    for m in config.LOCAL_MODELS:
+        t.add_row(good(model_cached(m)), f"{m.title} downloaded ({m.repo} {m.quant}, {m.download_gb:g} GB)")
+    if config.memory_gb():
+        t.add_row(Text("·", style=ui.DIM), f"memory: {config.memory_gb():.0f} GB")
     t.add_row(Text("·", style=ui.DIM), f"cache folder: {config.home()}")
     for p in available():
         t.add_row(good(p["ready"]), f"provider {p['name']}: {p['label']}" + ("" if p["ready"] else f"  ({p['note']})"))
@@ -413,7 +416,7 @@ def serve(port: int, provider_name: Optional[str], host: str = "127.0.0.1", open
 # ---------------------------------------------------------------- interactive session
 
 HELP = [("/scan", "scan verses you paste (finish with an empty line)"), ("/meters", "list the 16 meters"),
-        ("/verses N", "verses per poem"), ("/provider NAME", "switch model: local, claude, openai, ollama, mock"),
+        ("/verses N", "verses per poem"), ("/provider NAME", "switch model: local (Qwen3.5-2B), qwen-4b, qwen-9b, qwen-35b, claude, openai, ollama, mock"),
         ("/critic on|off", "model critique after each poem"), ("/blind on|off", "blind re-vocalization check"),
         ("/serve", "open the web interface"), ("/open", "open the last poem's HTML report"),
         ("/doctor", "check this machine"), ("/eval", "measure the prosody engine"), ("/clear", "clear the screen"),

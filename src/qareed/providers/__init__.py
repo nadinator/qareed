@@ -21,11 +21,29 @@ def ollama_models() -> list[str]:
         return []
 
 
+def local_models() -> list[config.LocalModel]:
+    """The local models offered here: QAREED_LOCAL_MODELS (e.g. "local,qwen-4b"), else all of them."""
+    names = [n.strip() for n in os.environ.get("QAREED_LOCAL_MODELS", "").split(",") if n.strip()]
+    return [config.LOCAL_BY_NAME[n] for n in names if n in config.LOCAL_BY_NAME] or list(config.LOCAL_MODELS)
+
+
 def available() -> list[dict]:
     """What this machine can use right now, for menus and `qareed doctor`."""
-    out = [{"name": "local", "label": LlamaCpp().label, "ready": platform_suffix() is not None,
-            "note": "no key needed; downloads about 1.3 GB on first run" if platform_suffix() else
-                    "no prebuilt llama.cpp for this machine; use Docker or Ollama"}]
+    from .llamacpp import model_cached
+    mem = config.memory_gb()
+    out = []
+    for m in local_models():
+        fits = mem is None or mem >= m.memory_gb * 0.95          # "8 GB" machines report a little under 8
+        have = model_cached(m)
+        if not platform_suffix():
+            note = "no prebuilt llama.cpp for this machine; use Docker or Ollama"
+        elif not fits:
+            note = f"needs about {m.memory_gb} GB of memory; this machine has {mem:.0f} GB"
+        else:
+            note = "downloaded" if have else f"open model; downloads {m.download_gb:g} GB the first time it is used"
+        out.append({"name": m.name, "label": f"{m.title} (open model{'' if have else f', {m.download_gb:g} GB download'})",
+                    "ready": bool(platform_suffix()) and fits, "note": note, "local": True, "downloaded": have,
+                    "download_gb": m.download_gb})
     out.append({"name": "claude", "label": f"Claude ({config.CLAUDE_MODEL})", "ready": bool(os.environ.get("ANTHROPIC_API_KEY")),
                 "note": "set ANTHROPIC_API_KEY to enable"})
     out.append({"name": "openai", "label": f"OpenAI-compatible ({os.environ.get('OPENAI_BASE_URL', 'api.openai.com')})",
@@ -48,10 +66,12 @@ def resolve(name: str | None = None) -> Provider:
             name = "ollama"
         else:
             name = "local"
+    if name in config.LOCAL_BY_NAME:
+        name = config.LOCAL_BY_NAME[name].name                   # "qwen-2b" is another name for "local"
     if name in _cache:
         return _cache[name]
-    if name == "local":
-        p: Provider = LlamaCpp()
+    if name in config.LOCAL_BY_NAME:
+        p: Provider = LlamaCpp(config.LOCAL_BY_NAME[name])
     elif name == "claude":
         from .anthropic import Claude
         key = os.environ.get("ANTHROPIC_API_KEY")
@@ -76,7 +96,8 @@ def resolve(name: str | None = None) -> Provider:
         from .mock import Mock
         p = Mock()
     else:
-        raise ProviderError(f"Unknown provider '{name}'. Choose auto, local, claude, openai, ollama or mock.")
+        local = ", ".join(m.name for m in config.LOCAL_MODELS)
+        raise ProviderError(f"Unknown provider '{name}'. Choose auto, {local}, claude, openai, ollama or mock.")
     _cache[name] = p
     return p
 
@@ -86,4 +107,4 @@ def close_all() -> None:
         p.close()
 
 
-__all__ = ["Provider", "ProviderError", "available", "resolve", "close_all", "strip_think"]
+__all__ = ["Provider", "ProviderError", "available", "local_models", "resolve", "close_all", "strip_think"]

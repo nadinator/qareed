@@ -124,6 +124,8 @@ def hemistich_units(text: str, darb: bool = False) -> tuple[list[Unit], float]:
             skip[i] = True
             if pos0:
                 wasl_here = True
+            if i + 1 >= n:                    # a lone or word-final hamzat al-wasl: nothing follows it
+                break
             lam = L[i + 1]
             if lam.c == "ل" and not lam.v and not lam.sh and not lam.tn and n - i >= 3 and L[i + 2].c in SUN:
                 silent[i + 1] = True          # the sun letter swallows the lam ...

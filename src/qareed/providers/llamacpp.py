@@ -1,8 +1,9 @@
-"""Local model: llama.cpp's prebuilt server + a small open-weight GGUF model, both fetched on first run.
+"""Local models: llama.cpp's prebuilt server + an open-weight Qwen GGUF model, both fetched on first use.
 
 Nothing is compiled: the official llama.cpp release binary for this OS is downloaded once into the
-cache, the model file (Qwen3.5-2B, Q4_K_M, about 1.3 GB) is downloaded once from Hugging Face, and the
-server runs on 127.0.0.1 while Qareed is running. After that, generation needs no network at all.
+cache, each model file (config.LOCAL_MODELS: Qwen3.5-2B by default, about 1.3 GB) is downloaded once from
+Hugging Face when it is first chosen, and the server runs on 127.0.0.1 while Qareed is running. Only one
+model is loaded at a time. After the downloads, generation needs no network at all.
 """
 from __future__ import annotations
 
@@ -114,15 +115,26 @@ def _model_candidates(repo: str, quant: str) -> list[str]:
     return [f"{base}-{quant}.gguf"]
 
 
-def ensure_model(progress: Progress | None = None) -> Path:
+def _cached_file(spec: config.LocalModel) -> Path | None:
+    """The model's file in the cache, matched by model name and quantization so models never mix up."""
     folder = config.sub("models")
-    existing = sorted(folder.glob(f"*{config.LOCAL_MODEL_QUANT}*.gguf"))
-    if existing and not os.environ.get("QAREED_LOCAL_MODEL"):
-        return existing[0]
-    repos = [config.LOCAL_MODEL_REPO] + [r for r in config.FALLBACK_MODEL_REPOS if r != config.LOCAL_MODEL_REPO]
+    for repo in (spec.repo, *spec.fallbacks):
+        base = repo.split("/")[-1].replace("-GGUF", "")
+        hits = sorted(p for p in folder.glob(f"{base}*{spec.quant}.gguf") if not p.name.endswith(".part"))
+        if hits:
+            return hits[0]
+    return None
+
+
+def ensure_model(progress: Progress | None = None, spec: config.LocalModel | None = None) -> Path:
+    spec = spec or config.LOCAL_MODELS[0]
+    folder = config.sub("models")
+    existing = _cached_file(spec)
+    if existing:
+        return existing
     last = None
-    for repo in repos:
-        for fname in _model_candidates(repo, config.LOCAL_MODEL_QUANT):
+    for repo in (spec.repo, *spec.fallbacks):
+        for fname in _model_candidates(repo, spec.quant):
             dest = folder / Path(fname).name
             if dest.exists():
                 return dest
@@ -140,14 +152,21 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-class LlamaCpp(Provider):
-    name = "local"
+_running: list["LlamaCpp"] = []          # at most one model in memory: starting one stops the others
 
-    def __init__(self):
+
+class LlamaCpp(Provider):
+    local = True                         # runs on this machine: lighter defaults (see pipeline.compose.Options)
+    lock_key = "local"                   # all local models share one lock, since they share the machine
+
+    def __init__(self, spec: config.LocalModel | None = None):
+        self.spec = spec or config.LOCAL_MODELS[0]
+        self.name = self.spec.name
+        self.small = self.spec.small
         self.proc: subprocess.Popen | None = None
         self.port: int | None = None
         self.model_path: Path | None = None
-        self.label = f"Local: {config.LOCAL_MODEL_REPO.split('/')[-1].replace('-GGUF', '')} {config.LOCAL_MODEL_QUANT} (llama.cpp, CPU)"
+        self.label = f"Local: {self.spec.title} {self.spec.quant} (llama.cpp)"
 
     @property
     def base_url(self) -> str:
@@ -157,7 +176,9 @@ class LlamaCpp(Provider):
         if self.proc and self.proc.poll() is None:
             return
         server = ensure_binary(progress)
-        self.model_path = ensure_model(progress)
+        self.model_path = ensure_model(progress, self.spec)
+        for other in [p for p in _running if p is not self]:
+            other.close()
         self.port = _free_port()
         log = config.sub("logs") / "llama-server.log"
         args = [str(server), "-m", str(self.model_path), "--host", "127.0.0.1", "--port", str(self.port),
@@ -169,6 +190,7 @@ class LlamaCpp(Provider):
         flags = subprocess.CREATE_NO_WINDOW if platform.system() == "Windows" else 0
         self._log = open(log, "w", encoding="utf-8", errors="replace")
         self.proc = subprocess.Popen(args, stdout=self._log, stderr=subprocess.STDOUT, env=env, creationflags=flags)
+        _running.append(self)
         atexit.register(self.close)
         if progress:
             progress("loading model into memory", 0, None)
@@ -187,10 +209,12 @@ class LlamaCpp(Provider):
             time.sleep(0.5)
         raise ProviderError("The local model server did not become ready within 10 minutes.")
 
-    def generate(self, prompt, system=None, temperature=0.7, max_tokens=1024, on_text=None):
+    def generate(self, prompt, system=None, temperature=0.7, max_tokens=1024, on_text=None, grammar=None):
         self.prepare()
-        return chat(self.base_url, "local", prompt, system, temperature, max_tokens, on_text,
-                    extra={"chat_template_kwargs": {"enable_thinking": False}, "cache_prompt": True})
+        extra = {"chat_template_kwargs": {"enable_thinking": False}, "cache_prompt": True}
+        if grammar:
+            extra["grammar"] = grammar
+        return chat(self.base_url, "local", prompt, system, temperature, max_tokens, on_text, extra=extra)
 
     def close(self) -> None:
         if self.proc and self.proc.poll() is None:
@@ -200,10 +224,12 @@ class LlamaCpp(Provider):
             except subprocess.TimeoutExpired:
                 self.proc.kill()
         self.proc = None
+        if self in _running:
+            _running.remove(self)
 
 
-def model_cached() -> bool:
-    return any(config.sub("models").glob(f"*{config.LOCAL_MODEL_QUANT}*.gguf"))
+def model_cached(spec: config.LocalModel | None = None) -> bool:
+    return _cached_file(spec or config.LOCAL_MODELS[0]) is not None
 
 
 def binary_cached() -> bool:

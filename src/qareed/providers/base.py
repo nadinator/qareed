@@ -32,12 +32,13 @@ class Provider(ABC):
 
     @abstractmethod
     def generate(self, prompt: str, system: str | None = None, temperature: float = 0.7,
-                 max_tokens: int = 1024, on_text: OnText | None = None) -> str:
+                 max_tokens: int = 1024, on_text: OnText | None = None, grammar: str | None = None) -> str:
+        """grammar: a GBNF grammar the answer must follow. Providers that can't enforce one ignore it."""
         ...
 
     def samples(self, prompt: str, n: int, system: str | None = None, temperature: float = 0.9,
-                max_tokens: int = 300) -> list[str]:
-        return [self.generate(prompt, system, temperature, max_tokens) for _ in range(n)]
+                max_tokens: int = 300, grammar: str | None = None) -> list[str]:
+        return [self.generate(prompt, system, temperature, max_tokens, grammar=grammar) for _ in range(n)]
 
     def close(self) -> None:
         pass

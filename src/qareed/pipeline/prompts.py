@@ -19,6 +19,33 @@ def meter_spec(key: str, form: str | None = None) -> str:
                       "العجز:", slots(f.h2)])
 
 
+# Grammars (GBNF) for llama.cpp. They make the local model's answer follow the format exactly: hemistichs of
+# vocalized Arabic words separated by " | ", one verse per line, the right number of lines, and nothing else.
+# Other providers ignore them, and the parser still accepts looser answers from those.
+_WORDS = r"""
+hemi ::= aword (" " aword){1,8}
+aword ::= achar{1,16}
+achar ::= [\u0621-\u063A\u0641-\u064A\u0671] [\u064B-\u0652\u0670]{0,2}
+"""
+
+
+def grammar_poem(count: int, meter_line: bool = False) -> str:
+    head = '"العنوان: " aword (" " aword){0,5} "\\n"' + (' "البحر: " aword (" " aword){0,2} "\\n"' if meter_line else "")
+    return f'root ::= {head} verse{{{count}}}\nverse ::= hemi " | " hemi "\\n"' + _WORDS
+
+
+def grammar_verses(count: int) -> str:
+    return f'root ::= verse{{{count}}}\nverse ::= hemi " | " hemi "\\n"' + _WORDS
+
+
+def grammar_verse() -> str:
+    return 'root ::= hemi " | " hemi' + _WORDS
+
+
+def _latin(text: str) -> bool:
+    return any("a" <= c.lower() <= "z" for c in text)
+
+
 def draft(q: Request, count: int, example: bool = True, style: str = "classic") -> str:
     n = str(count).translate(AR_DIGITS)
     rhyme = (f"القافية: الرويّ {LETTER_NAMES.get(q.rawi, q.rawi)} ({q.rawi})، بالحركة نفسها في آخر كل عجز." if q.rawi
@@ -26,6 +53,8 @@ def draft(q: Request, count: int, example: bool = True, style: str = "classic") 
     lines = [f"اكتب قصيدة عمودية أصيلة من {n} أبيات بالضبط.", f"الطلب: {q.raw}"]
     if q.topic:
         lines.append(f"الموضوع: {q.topic}")
+    if _latin(q.raw):
+        lines.append("الطلب مكتوب بالإنجليزية، لكن القصيدة تُكتب بالعربية الفصحى.")
     lines.append("الأسلوب: " + ("لغة حديثة واضحة في الشكل العمودي." if style == "modern" else "لغة جزلة على طريقة القدماء."))
     if q.meter:
         lines += ["", "الوزن: يجب أن يستقيم كل شطر على ما يلي:", meter_spec(q.meter, q.form)]
@@ -42,6 +71,38 @@ def draft(q: Request, count: int, example: bool = True, style: str = "classic") 
     if not q.meter:
         lines.append("البحر: <اسم البحر>")
     lines += ["الصدر | العجز", f"(بيت في كل سطر، {n} أسطر)"]
+    return "\n".join(lines)
+
+
+# Short instructions for small local models. A 2B model copies whatever it sees: given the list of feet
+# (فَعُولُنْ مَفَاعِيلُنْ) or a format line such as «الصدر | العجز», it writes those instead of a poem.
+# So these name the meter but show no feet, no template and no example; the grammar enforces the format.
+def draft_small(q: Request, count: int, example: bool = False, style: str = "classic") -> str:
+    n = str(count).translate(AR_DIGITS)
+    lines = [f"اكتب قصيدة عربية فصيحة من {n} أبيات.", f"الطلب: {q.raw}"]
+    if q.topic:
+        lines.append(f"الموضوع: {q.topic}")
+    if _latin(q.raw):
+        lines.append("الطلب مكتوب بالإنجليزية، لكن القصيدة تُكتب بالعربية الفصحى.")
+    if q.meter:
+        m = BY_KEY[q.meter]
+        lines.append(f"الوزن: {m.ar}" + (f" ({q.form})" if q.form else "") + ".")
+        if example and q.meter in EXAMPLES:
+            lines.append(f"بيت قديم على هذا البحر لتلتقط إيقاعه، لا تنقل كلماته: {EXAMPLES[q.meter]}")
+    lines.append((f"القافية: اجعل آخر كل بيت ينتهي بحرف {LETTER_NAMES.get(q.rawi, q.rawi)}." if q.rawi
+                  else "القافية: اجعل الأبيات كلها تنتهي بالحرف نفسه."))
+    lines += ["الأسلوب: " + ("لغة حديثة واضحة." if style == "modern" else "لغة جزلة على طريقة القدماء."),
+              "اكتب كلمات تعبّر عن الموضوع بصور محسوسة، واشكل كل حرف شكلًا تامًّا.",
+              "في السطر الأول اكتب عنوانًا قصيرًا، ثم بيتًا واحدًا في كل سطر."]
+    return "\n".join(lines)
+
+
+def repair_small(q: Request, verse: list[str], scan: PoemScan, i: int) -> str:
+    lines = [f"هذا بيت من قصيدة على {BY_KEY[q.meter].ar}" + (f" عن {q.topic}" if q.topic else "") + "، ووزنه مكسور:",
+             f"{verse[0]} | {verse[1]}"]
+    if scan.rhyme:
+        lines.append(f"قافية القصيدة حرف {scan.rhyme.rawi_name}.")
+    lines.append("أعد كتابة البيت بكلمات أخرى قريبة المعنى، وأبقِ القافية في آخره، واشكل كل حرف شكلًا تامًّا.")
     return "\n".join(lines)
 
 
@@ -71,5 +132,6 @@ def critic(request: str, verses: list[list[str]]) -> str:
     return ("أنت ناقد صارم للشعر العربي. قيّم القصيدة التالية بالنسبة إلى الطلب. 5 تعني مستوى شاعر متمكّن منشور.\n"
             f"الطلب: {request}\n\nالقصيدة:\n{poem}\n\n"
             'أعد كائن JSON واحدًا فقط بهذه المفاتيح: "topic" و"imagery" و"coherence" و"language" و"originality" '
-            '(أعداد صحيحة من 1 إلى 5)، و"errors" (قائمة من 5 ملاحظات قصيرة على الأكثر بالعربية عن أخطاء النحو أو الشكل '
-            'أو اختيار الألفاظ، تبدأ كل منها برقم البيت)، و"comment" (جملتان بالعربية).')
+            '(أعداد صحيحة من 1 إلى 5)، و"errors" (قائمة من 5 ملاحظات قصيرة على الأكثر بالإنجليزية عن أخطاء النحو أو الشكل '
+            'أو اختيار الألفاظ، تبدأ كل منها برقم البيت، وتضع الكلمة العربية المقصودة بين قوسين)، '
+            'و"comment" (جملتان بالإنجليزية).')

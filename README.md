@@ -40,6 +40,19 @@ docker compose up web                   # web interface on http://localhost:8765
 
 Each poem is saved to `./results/` as JSON plus a self-contained HTML page.
 
+### Testing changes locally before deploying
+
+`./run.sh serve` (or `run.bat serve` on Windows) runs the same server and page as the public site, on http://127.0.0.1:8765, with the same Qwen3.5-2B model. The environment is installed in editable mode, so after editing anything under `src/` you only restart that command and reload the page. Useful checks:
+
+```sh
+./run.sh serve -p mock                 # the page with canned answers: instant, no model needed
+./run.sh -p local "اكتب أربعة أبيات عن المطر على البحر الكامل"   # one real poem in the terminal, with timings per stage
+.venv/bin/pytest -q                    # the test suite
+docker compose up web                  # the exact container the server runs
+```
+
+On a 2-core server the local model writes roughly 6 to 10 tokens a second, and a fully vocalized verse is about 60 tokens, so a four-verse poem takes one to two minutes. A laptop is usually faster. With the local model, the defaults are one repair round with two candidates, and no blind test, critic or example verse; the page's checkboxes turn them back on. The local model also gets short instructions that name the meter but never list its feet: a 2B model given the feet (فَعُولُنْ مَفَاعِيلُنْ) writes them out instead of a poem, and verses made of foot names are rejected if it does anyway.
+
 ### Putting the web interface online
 
 `deploy/` holds everything needed to serve the web interface publicly from one Linux server, with HTTPS:
@@ -49,19 +62,31 @@ git clone <this repository> && cd qareed
 sudo ./deploy/setup.sh        # installs Docker, asks for the domain, starts the site on the open Qwen model
 ```
 
-It needs a server with 2 CPUs and 4 GB of memory or more, ports 80 and 443 open, and a DNS record pointing the domain at the server. The script prints a link with an access code in it. Visitors with that link can generate poems; without it, they can only use the scanning tab. Generation is capped at 60 poems an hour in total. The site uses the open Qwen model; to also offer Claude, run `sudo ANTHROPIC_API_KEY=... ./deploy/setup.sh`.
+It needs a server with 2 CPUs and 4 GB of memory or more, ports 80 and 443 open, and a DNS record pointing the domain at the server. The script prints a link with an access code in it. Visitors with that link can generate poems; without it, they see the example poem and the reference pages but cannot generate. Generation is capped at 60 poems an hour in total. The site uses the open Qwen model; to also offer Claude, run `sudo ANTHROPIC_API_KEY=... ./deploy/setup.sh`.
 
 ### Choosing the model
 
 | Provider | When it is used | Setup |
 |---|---|---|
-| `local` | the default when no API key is set | nothing; downloaded on first use |
+| `local` | the default when no API key is set: Qwen3.5-2B | nothing; downloaded on first use |
+| `qwen-4b`, `qwen-9b`, `qwen-35b` | chosen in the menu or with `-p` | nothing; each is downloaded the first time it is chosen |
 | `claude` | `ANTHROPIC_API_KEY` is set | the key |
 | `openai` | `OPENAI_API_KEY` is set (any OpenAI-compatible API via `OPENAI_BASE_URL`) | the key |
 | `ollama` | an Ollama server is running locally | `QAREED_OLLAMA_MODEL`, optional |
 | `mock` | tests and offline demos: canned verses | nothing |
 
-To choose a provider, pass `-p`/`--provider`, set `QAREED_PROVIDER`, or type `/provider` in the session. The 2B local model is the slowest and weakest of these, and the repair loop exists to make up for that. A large API model writes much better drafts. Every other setting is listed in `src/qareed/config.py`.
+To choose a provider, pass `-p`/`--provider`, set `QAREED_PROVIDER`, or type `/provider` in the session. The 2B local model is the weakest of these, and the repair loop exists to make up for that. Every other setting is listed in `src/qareed/config.py`.
+
+The local models are all open Qwen models run by llama.cpp. Only one is loaded at a time, and the menu offers a model only if the machine has the memory it needs:
+
+| Provider | Model | Download | Memory | Notes |
+|---|---|---|---|---|
+| `local` | Qwen3.5-2B | 1.3 GB | 4 GB | the default; short instructions |
+| `qwen-4b` | Qwen3.5-4B | 2.7 GB | 8 GB | about twice as slow as 2B on a CPU; short instructions |
+| `qwen-9b` | Qwen3.5-9B | 5.7 GB | 12 GB | full meter specification in the instructions |
+| `qwen-35b` | Qwen3.6-35B-A3B | 22.1 GB | 32 GB | mixture of experts: about 3B of its 35B parameters work on each token, so it is much faster than its size suggests |
+
+`QAREED_LOCAL_MODELS=local,qwen-4b` limits the menu to those models, for example on a public server. `./run.sh setup -p qwen-9b` downloads a model ahead of time.
 
 ## How it works
 

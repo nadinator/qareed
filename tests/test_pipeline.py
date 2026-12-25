@@ -68,3 +68,78 @@ def test_originality_finds_a_corpus_verse():
     # a MetRec training verse, with its diacritics changed: matching ignores vowels
     assert originality.check(["يَا ضَيْفَ طَيْفٍ مَا هَدَاهُ لِمَضْجَعِي", "إِلَّا لَهِيبٌ فِي الحَشَى يَتَوَقَّدُ"])["flagged"]
     assert not originality.check(GOOD[0])["flagged"]
+
+
+def test_hemistichs_on_separate_lines_are_paired():
+    # what Qwen3.5-2B returned on the live site: one half-verse per line, no separator
+    text = "العنوان: الوطن\n" + "\n".join(h for v in GOOD[:2] for h in v)
+    _, _, verses = parse_poem(text)
+    assert verses == [list(GOOD[0]), list(GOOD[1])]
+
+
+def test_grammars_are_sent_and_local_defaults_are_light():
+    from qareed.pipeline import prompts
+
+    seen = []
+
+    class Local(Mock):
+        name = "local"
+        local = True
+
+        def generate(self, prompt, system=None, temperature=0.7, max_tokens=1024, on_text=None, grammar=None):
+            seen.append((prompt.split("\n")[0], grammar))
+            return super().generate(prompt, system, temperature, max_tokens, on_text, grammar)
+
+    events = []
+    r = compose("اكتب قصيدة عن حب الوطن على البحر الطويل", Local(), Options(count=6), lambda k, d: events.append((k, d)))
+    settings = next(d["settings"] for k, d in events if k == "request")
+    assert settings == {"rounds": 1, "k": 2, "blind": False, "critic": False, "example": False}
+    assert seen[0][1] == prompts.grammar_poem(6) and "verse{6}" in seen[0][1]
+    assert "بيت قديم" not in r.draft and len(seen) == 1          # no example verse, no blind or critic calls
+
+
+def test_english_request_and_overrides():
+    from qareed.engine import parse_request
+
+    q = parse_request("Six verses of wisdom in al-Basīṭ (البسيط), rhyming on rāʾ (ر)")
+    assert (q.meter, q.rawi, q.count) == ("baseet", "ر", 6)
+    assert parse_request("A poem about friendship in majzūʾ al-Ramal").form == "مجزوء"
+    events = []
+    compose("a poem about the homeland", Mock(), Options(count=6, meter="taweel", rawi="د"), lambda k, d: events.append((k, d)))
+    req = next(d for k, d in events if k == "request")
+    assert req["meter"] == "taweel" and req["rawi"] == "د"
+
+
+def test_rhyme_issues_are_structured():
+    from qareed.engine import scan_poem
+
+    s = scan_poem([GOOD[0], [GOOD[1][0], GOOD[0][1]]], meter="taweel")
+    assert s.rhyme.codes[1] == [{"kind": "repeat", "verse": 1}]
+
+
+def test_a_poem_of_foot_names_is_rejected():
+    # what Qwen3.5-2B wrote on a local run: the meter's feet and the words صدر / عجز instead of a poem
+    text = ("العنوان: الطويل\n"
+            "صدرٌ فَعُولُنْ فعولُ مَفَاعِيلُنْ فعول | عجزٌ مَفَاعِيلُنْ مَفَاعِلُنْ مَفَاعِلُنْ فعولن\n"
+            "مَفَاعِيلُنْ مفاعِلُنْ فعولن مفاعلن | مَفَاعِلُنْ مفاعِلن فعول فعولن")
+    assert parse_poem(text)[2] == []
+    assert parse_verse(" | ".join(GOOD[0])) == list(GOOD[0])        # a real verse still passes
+
+
+def test_small_model_prompts_show_no_feet_or_template():
+    from qareed.engine import parse_request, scan_poem
+    from qareed.pipeline import prompts
+
+    q = parse_request("اكتب قصيدة عن حب الوطن على البحر الطويل")
+    p = prompts.draft_small(q, 4)
+    assert "الطويل" in p and "حب الوطن" in p
+    assert not any(w in p for w in ("فَعُولُنْ", "مَفَاعِيلُنْ", "الصدر", "العجز", "|", "عَلَى قَدْرِ"))
+    r = prompts.repair_small(q, GOOD[0], scan_poem(GOOD, meter="taweel"), 0)
+    assert "فَعُولُنْ" not in r and GOOD[0][0] in r
+
+
+def test_word_ending_in_alif_wasla_does_not_crash():
+    from qareed.engine import scan_poem
+
+    s = scan_poem([["هٌٍغُش ذُإوِْهًٍ ٱُ", "طَّيٍمضَُذً صَزإٍكٍرٰثةِْ ٱ"], GOOD[1]])
+    assert len(s.verses) == 2

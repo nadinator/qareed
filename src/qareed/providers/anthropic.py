@@ -16,7 +16,7 @@ class Claude(Provider):
         self.api_key, self.model = api_key, model
         self.label = f"Claude ({model}, Anthropic API)"
 
-    def generate(self, prompt, system=None, temperature=0.7, max_tokens=1024, on_text=None):
+    def generate(self, prompt, system=None, temperature=0.7, max_tokens=1024, on_text=None, grammar=None):
         body = {"model": self.model, "max_tokens": max_tokens, "temperature": min(temperature, 1.0), "stream": True,
                 "messages": [{"role": "user", "content": prompt}]}
         if system:

@@ -1,0 +1,133 @@
+{
+ "arudi": {
+  "pairs": 84,
+  "exact": 0.75,
+  "charSimilarity": 0.9825508485044351
+ },
+ "buckets": {
+  "full (≥0.70)": {
+   "n": 594,
+   "top1": 0.9781144781144782,
+   "pass": 0.835016835016835,
+   "fa": 0.011784511784511785
+  },
+  "partial (0.45–0.70)": {
+   "n": 3439,
+   "top1": 0.9581273626054085,
+   "pass": 0.7473102646118057,
+   "fa": 0.010177377144518756
+  },
+  "sparse (<0.45)": {
+   "n": 4283,
+   "top1": 0.6859677795937427,
+   "pass": 0.2776091524632267,
+   "fa": 0.01914545879056736
+  }
+ },
+ "perMeter": {
+  "taweel": {
+   "n": 60,
+   "top1": 1,
+   "pass": 0.9
+  },
+  "saree": {
+   "n": 50,
+   "top1": 1,
+   "pass": 0.94
+  },
+  "wafer": {
+   "n": 101,
+   "top1": 0.9801980198019802,
+   "pass": 0.8514851485148515
+  },
+  "baseet": {
+   "n": 11,
+   "top1": 1,
+   "pass": 0.9090909090909091
+  },
+  "ramal": {
+   "n": 27,
+   "top1": 0.9629629629629629,
+   "pass": 0.8518518518518519
+  },
+  "munsareh": {
+   "n": 45,
+   "top1": 0.9777777777777777,
+   "pass": 0.8222222222222222
+  },
+  "mujtath": {
+   "n": 51,
+   "top1": 1,
+   "pass": 0.803921568627451
+  },
+  "madeed": {
+   "n": 25,
+   "top1": 0.88,
+   "pass": 0.72
+  },
+  "kamel": {
+   "n": 16,
+   "top1": 1,
+   "pass": 0.9375
+  },
+  "mutadarak": {
+   "n": 12,
+   "top1": 1,
+   "pass": 0.75
+  },
+  "hazaj": {
+   "n": 21,
+   "top1": 0.9523809523809523,
+   "pass": 0.6190476190476191
+  },
+  "mutakareb": {
+   "n": 58,
+   "top1": 0.9827586206896551,
+   "pass": 0.8793103448275862
+  },
+  "khafeef": {
+   "n": 83,
+   "top1": 0.9759036144578314,
+   "pass": 0.7590361445783133
+  },
+  "rajaz": {
+   "n": 34,
+   "top1": 0.9411764705882353,
+   "pass": 0.8529411764705882
+  }
+ },
+ "classifiers": [
+  {
+   "name": "Linear SVM, character 2–5-grams (no diacritics)",
+   "acc": 0.5887
+  },
+  {
+   "name": "MLP on engine costs of diacritic-stripped text",
+   "acc": 0.6814574314574314
+  },
+  {
+   "name": "Linear SVM, rhythm-skeleton n-grams (no diacritics)",
+   "acc": 0.7751322751322751
+  },
+  {
+   "name": "Published 5-layer BiGRU, MetRec paper (no diacritics)",
+   "acc": 0.9432,
+   "ext": true
+  },
+  {
+   "name": "Qareed rule engine, fully diacritized verses (no training)",
+   "acc": 0.9781144781144782,
+   "me": true
+  }
+ ],
+ "gold": {
+  "pass": 36,
+  "total": 36
+ },
+ "corpus": {
+  "verses": 55440,
+  "train": 47124,
+  "test": 8316,
+  "meters": 14
+ }
+}

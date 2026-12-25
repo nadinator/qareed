@@ -58,3 +58,25 @@ def test_access_code_and_hourly_cap(monkeypatch):
         assert r.status_code == 200
         list(r.iter_lines())
     assert c.post("/api/generate", json=body, headers={"X-Access-Code": "s3cret"}).status_code == 429
+
+
+def test_generate_accepts_page_options():
+    c = client()
+    info = c.get("/api/info").json()
+    assert info["sample"]["verses"] and info["meters"][0]["foot_names"] and "م" in info["letters"]
+    body = {"request": "A poem about the homeland", "meter": "taweel", "rawi": "د", "verses": 6, "rounds": 0,
+            "style": "modern", "example": False, "blind": False, "critic": False}
+    r = c.post("/api/generate", json=body)
+    assert r.status_code == 200 and "event: done" in r.text and "Writing the draft" in r.text
+    assert c.post("/api/generate", json={**body, "meter": "nope"}).status_code == 400
+
+
+def test_server_refuses_models_it_does_not_offer(monkeypatch):
+    from qareed import config
+
+    monkeypatch.setattr(config, "memory_gb", lambda: 8.3)
+    c = client()
+    names = {p["name"]: p["ready"] for p in c.get("/api/info").json()["providers"]}
+    assert names["qwen-4b"] and not names["qwen-35b"]
+    r = c.post("/api/generate", json={"request": "اكتب قصيدة عن الوطن", "provider": "qwen-35b"})
+    assert r.status_code == 400
