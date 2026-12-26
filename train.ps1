@@ -19,7 +19,7 @@ if (-not (Test-Path $stamp) -or ((Get-Item pyproject.toml).LastWriteTime -gt (Ge
   Write-Host "Setting up the training environment (first run only; PyTorch with CUDA is about 3 GB)..."
   $uv = [bool](Get-Command uv -ErrorAction SilentlyContinue)
   if (-not (Test-Path $py)) {
-    if ($uv) { uv venv $venv --python 3.12 } else { py -3 -m venv $venv }
+    if ($uv) { uv venv $venv --python 3.12 } else { python -3 -m venv $venv }
     if ($LASTEXITCODE) { Write-Host "Could not create $venv."; exit 1 }
   }
   $ok = $false
