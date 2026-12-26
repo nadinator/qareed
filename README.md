@@ -179,6 +179,26 @@ QAREED_PRELOAD=qwen-35b
 
 and run `sudo docker compose -f deploy/docker-compose.yml up -d`. The first start downloads 22 GB. Without a GPU, expect several minutes per poem with either model.
 
+## Qareed's own model
+
+Qareed can train its own poetry model on a machine with an NVIDIA GPU (8 GB of graphics memory is enough):
+
+```powershell
+.\train.ps1 pilot       # a quick test, about half an hour: does training help at all?
+.\train.ps1             # the real run: a few hours; stopping is safe, run it again to continue
+```
+
+On Linux, `./train.sh` takes the same commands. The first run creates a separate `.venv-train` with PyTorch for CUDA (about 3 GB). Everything it makes goes in `training/`.
+
+The steps (`qareed train prepare | run | export | eval`, or all of them with no command):
+
+1. **Data.** The Ashaar corpus (`arbml/ashaar` on Hugging Face: 254,630 poems, for research use only) is downloaded. Poems with a known meter and enough vowel marks are scanned by Qareed's checker in their labelled meter, and only runs of consecutive verses that scan and rhyme are kept, in pieces of 2 to 8 verses. So every training verse passes the checker. The threshold for vowel marks is the highest that still leaves 12,000 pieces, because the model should learn to write vocalized verse. Meters are balanced (at most 4,000 pieces each), and 1% of poems is held out for testing.
+2. **Training.** LoRA fine-tuning of Qwen3-1.7B (Apache 2.0) on requests in a short fixed format (meter, rhyme letter, number of verses, topic) and their verses. Only the verses count towards the loss. The pilot uses Qwen3-0.6B on 3,000 pieces.
+3. **Export.** The adapter is merged and converted to a GGUF file (Q8_0) with llama.cpp's own converter, so the app runs the model like its other local models. The untrained base model is converted too, for comparison.
+4. **Evaluation.** Requests made from held-out poems, plus the six benchmark requests, are answered three ways: by the untrained model asked in plain Arabic, by the trained model once, and by the trained model writing each verse 8 times while the checker keeps the best. Every verse is scored by the checker, and half-verses copied from the training data are counted. The report is `training/eval/<time>/report.md`. `--compare gemini` adds Gemini's first drafts on the benchmark requests.
+
+To use the model in the app: `.\run.ps1 serve -p own --gpu` (or pick "Qareed's own model" in the menu). It writes the poem from the request, and when a verse breaks the meter it writes that verse again 8 times, continuing from the verses before it, and the checker keeps the best. It doesn't follow instructions, so the blind test and the critic are off for it.
+
 ## How it works
 
 ```

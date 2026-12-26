@@ -280,6 +280,7 @@ class LlamaCpp(Provider):
     thinking = "optional"
     local = True                         # runs on this machine: lighter defaults (see pipeline.compose.Options)
     lock_key = "local"                   # all local models share one lock, since they share the machine
+    slots = 1                            # requests the server answers at the same time
 
     def __init__(self, spec: config.LocalModel | None = None):
         self.spec = spec or config.default_local()
@@ -325,7 +326,7 @@ class LlamaCpp(Provider):
         self.port = _free_port()
         log = config.sub("logs") / "llama-server.log"
         args = [str(server), "-m", str(self.model_path), "--host", "127.0.0.1", "--port", str(self.port),
-                "-c", str(config.CONTEXT), "-np", "1", "--jinja", "--reasoning-budget", "0", *rt.args]
+                "-c", str(config.CONTEXT), "-np", str(self.slots), "--jinja", "--reasoning-budget", "0", *rt.args]
         env = _env(server)
         flags = subprocess.CREATE_NO_WINDOW if platform.system() == "Windows" else 0
         self._log = open(log, "w", encoding="utf-8", errors="replace")

@@ -239,6 +239,11 @@ def compose(text: str, provider: Provider, opts: Options | None = None, on_event
     td, tr = (config.THINK_TOKENS, config.THINK_TOKENS // 2) if thinking else (0, 0)
     think_draft, think_repair = ({"think": td}, {"think": tr}) if thinking else ({}, {})
     blind_on = opts.blind if opts.blind is not None else True
+    writer = getattr(provider, "write_poem", None)       # Qareed's own model: writes from the request it was trained on
+    resample = getattr(provider, "resample_verse", None)
+    if not getattr(provider, "instructions", True):      # it can't vocalize bare text or critique on request
+        blind_on = critic_on = False
+    k = getattr(provider, "k", None) or k
     example = opts.example if opts.example is not None else True
     small = getattr(provider, "small", local) and not thinking      # a model that thinks can use the full meter spec
     draft_prompt = prompts.draft_small if small else prompts.draft
@@ -271,7 +276,7 @@ def compose(text: str, provider: Provider, opts: Options | None = None, on_event
             emit("note", {"text": f"{str(e)[0].upper()}{str(e)[1:]} The chat model writes the poem instead."})
             poet = None
             return None
-        log.info("poem as received: %s", " / ".join(l.strip() for l in text.splitlines() if l.strip())[:600])
+        log.info("poem as received:%s", "".join(f"\n          {l.strip()}" for l in text.splitlines() if l.strip())[:1500])
         emit("draft_text", {"text": head + text})
         return text
 
@@ -282,7 +287,10 @@ def compose(text: str, provider: Provider, opts: Options | None = None, on_event
         shown = example and attempt == 0 and not poet                   # a model that copied the example doesn't see it again
         eta.start("draft")
         thought.begin(td)
-        draft_text = (ask_poet(count) if poet else None) or provider.generate(
+        if writer:
+            draft_text = writer(q, count)
+            emit("draft_text", {"text": draft_text})
+        draft_text = draft_text if writer else (ask_poet(count) if poet else None) or provider.generate(
                                        draft_prompt(q, count, example=shown, style=opts.style)
                                        + (f"\n{prompts.SELF_CHECK}" if reasons and draft_prompt is prompts.draft else ""), prompts.SYSTEM,
                                        temperature=opts.temperature + 0.15 * attempt, max_tokens=180 * count + 200,
@@ -317,7 +325,10 @@ def compose(text: str, provider: Provider, opts: Options | None = None, on_event
         eta.start("draft", missing)
         thought.begin(tr)
         rhyme = scan_poem(verses, meter=q.meter, form=q.form).rhyme if poet else None       # new verses should rhyme with these
-        more = (ask_poet(missing, head + "\n", rhyme.rawi if rhyme else None) if poet else None) or provider.generate(ask, prompts.SYSTEM, temperature=opts.temperature + 0.1 * (attempt + 1),
+        if writer:
+            rhyme = scan_poem(verses, meter=q.meter or "taweel", form=q.form).rhyme
+            more = writer(q, missing, verses, rhyme.rawi if rhyme else None)
+        more = more if writer else (ask_poet(missing, head + "\n", rhyme.rawi if rhyme else None) if poet else None) or provider.generate(ask, prompts.SYSTEM, temperature=opts.temperature + 0.1 * (attempt + 1),
                                  max_tokens=180 * missing + 200, grammar=prompts.grammar_verses(missing),
                                  on_text=lambda s: emit("draft_text", {"text": head + "\n" + strip_think(s)}), **think_repair)
         eta.end()
@@ -384,8 +395,11 @@ def compose(text: str, provider: Provider, opts: Options | None = None, on_event
             best = None
             eta.start("repair")
             thought.begin(tr * k)
-            candidates = provider.samples(prompt, k, prompts.SYSTEM, temperature=0.9, max_tokens=220,
-                                          grammar=prompts.grammar_verse(), **think_repair)
+            if resample:
+                candidates = resample(q if q.meter else _with_meter(q, meter), verses, i, k, s.rhyme.rawi if s.rhyme else None)
+            else:
+                candidates = provider.samples(prompt, k, prompts.SYSTEM, temperature=0.9, max_tokens=220,
+                                              grammar=prompts.grammar_verse(), **think_repair)
             eta.end()
             for cand_text in candidates:
                 cand = next((v for v in (parse_verse(l) for l in strip_think(cand_text).splitlines()) if v), None)

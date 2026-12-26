@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import math
 import os
+import shutil
 import sys
 import time
 import unicodedata
 
+from rich.cells import cell_len
 from rich.console import Console, Group, RenderableType
 from rich.panel import Panel
 from rich.table import Table
@@ -40,11 +42,38 @@ def _bidi_mode() -> str:
 
 BIDI = _bidi_mode()
 _reshaper = None
-MIRROR = str.maketrans("()[]{}«»<>", ")(][}{»«><")
+PAIRS = ("()", "[]", "{}", "«»", "<>")
+MIRROR = str.maketrans("".join(PAIRS), "".join(p[::-1] for p in PAIRS))
 
 
 def _is_mark(ch: str) -> bool:
     return unicodedata.category(ch) in ("Mn", "Me")
+
+
+def _base(text: str) -> str:
+    """The direction of a line is that of its first letter, as in the Unicode bidi algorithm."""
+    kind = next((k for k in map(unicodedata.bidirectional, text) if k in ("L", "R", "AL")), "R")
+    return "L" if kind == "L" else "R"
+
+
+def _mirror(vis: list[str], base: str) -> list[str]:
+    """Brackets around Arabic come out of the reordering back to front; those around English are already right."""
+    for a, b in PAIRS:
+        opened, closed = [], []
+        for i, ch in enumerate(vis):
+            if ch == a and closed:
+                j = closed.pop()
+                vis[i], vis[j] = b, a
+            elif ch == a:
+                opened.append(i)
+            elif ch == b and opened:
+                opened.pop()
+            elif ch == b:
+                closed.append(i)
+        if base == "R":
+            for i in opened + closed:
+                vis[i] = vis[i].translate(MIRROR)
+    return vis
 
 
 def ar(text: str) -> str:
@@ -59,7 +88,8 @@ def ar(text: str) -> str:
         return text
     if _reshaper is None:
         _reshaper = arabic_reshaper.ArabicReshaper(configuration={"delete_harakat": False, "support_ligatures": True})
-    vis = get_display(_reshaper.reshape(text), base_dir="R")
+    base = _base(text)
+    vis = get_display(_reshaper.reshape(text), base_dir=base)
     # reordering puts each combining mark before its letter: move it back after the letter
     out, marks = [], []
     for ch in vis:
@@ -70,7 +100,29 @@ def ar(text: str) -> str:
             out.extend(marks)
             marks = []
     out.extend(marks)
-    return "".join(out).translate(MIRROR)
+    return "".join(_mirror(out, base))
+
+
+def log_lines(text: str, width: int | None = None) -> str:
+    """A log message ready to print. Arabic is wrapped here, because a terminal would wrap a reordered line from its end."""
+    if BIDI == "native":
+        return text
+    width = (width or shutil.get_terminal_size().columns) - 1
+    out = []
+    for line in text.split("\n"):
+        body = line.lstrip()
+        pad = line[:len(line) - len(body)]
+        if _base(body) == "L" or cell_len(line) <= width:
+            out.append(pad + ar(body))
+            continue
+        row = ""
+        for word in body.split():
+            if row and cell_len(f"{pad}{row} {word}") > width:
+                out.append(pad + ar(row))
+                row = ""
+            row = f"{row} {word}" if row else word
+        out.append(pad + ar(row))
+    return "\n".join(out)
 
 
 def rtl(segments: list[tuple[str, str]], sep: str = " ", sep_style: str = FAINT) -> Text:

@@ -33,8 +33,12 @@ from .providers import ProviderError, KEY_OWNER, available, close_all, resolve, 
 console = ui.console
 app = typer.Typer(add_completion=False, no_args_is_help=False, rich_markup_mode=None,
                   help="Qareed: an Arabic poetry generator that checks its own meter and rhyme.")
-COMMANDS = {"write", "scan", "serve", "eval", "bench", "doctor", "setup", "meters", "chat"}
+COMMANDS = {"write", "scan", "serve", "eval", "bench", "doctor", "setup", "meters", "chat", "train"}
 
+
+from .train.cli import app as train_app  # noqa: E402
+
+app.add_typer(train_app, name="train")
 
 # ---------------------------------------------------------------- shared pieces
 
@@ -440,6 +444,10 @@ def serve(port: int, provider_name: Optional[str], host: str = "127.0.0.1", open
             pass
     import logging
     logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(message)s", datefmt="%H:%M:%S", force=True)
+    if sys.stderr.isatty():                      # a log file or `docker logs` keeps the text as it is
+        for h in logging.getLogger().handlers:
+            plain = h.format
+            h.format = lambda record, plain=plain: ui.log_lines(plain(record))
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("qareed").info("serving %s with %s%s", url, p.name, " (GPU testing mode)" if os.environ.get("QAREED_GPU") else "")
     try:

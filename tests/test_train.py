@@ -1,0 +1,131 @@
+"""Training Qareed's own model: the data step, the prompt format, and the app running the model. No GPU needed;
+the model itself is replaced by canned answers."""
+import json
+
+import pytest
+
+from qareed.engine import parse_request, scan_poem, strip_marks
+from qareed.pipeline.compose import Options, compose
+from qareed.train import data, fmt
+from qareed.train.evaluate import as_request, best_of, requests, score
+
+SAMPLE = json.loads(open("src/qareed/data/sample_poem.json", encoding="utf-8").read())["verses"]
+POEM = [["سَلَامٌ عَلَى أَرْضٍ نَشَأْتُ بِظِلِّهَا", "وَفِيهَا تَعَلَّمْتُ الْهَوَى فِي الْخَمَائِلِ"],
+        ["إِذَا غِبْتُ عَنْهَا ظَلَّ قَلْبِي مُعَلَّقًا", "بِهَا مِثْلَ طَيْرٍ حَنَّ نَحْوَ الْمَنَازِلِ"],
+        ["نَمَتْ فِي رُبَاهَا ذِكْرَيَاتِي كَأَنَّهَا", "زُهُورٌ سَقَاهَا الْوَبْلُ بَيْنَ الْجَدَاوِلِ"],
+        ["فَيَا وَطَنِي مَهْمَا تَبَاعَدَتِ الْخُطَى", "فَحُبُّكَ بَاقٍ فِي الْحَشَا غَيْرُ زَائِلِ"]]
+BROKEN = ["بِحُبِّكَ يَا أَرْضَ الْكَرَامَةِ أَهْتَدِي", "وَفِي ظِلِّكَ الْوَارِفِ الْأَمَانِي تَسْطَعُ"]
+
+
+def row(verses, meter="بحر الطويل", theme="قصيدة وطنيه", url="u", title="في حب الوطن"):
+    return {"poem title": title, "poem meter": meter, "poem verses": [h for v in verses for h in v], "poem theme": theme,
+            "poem url": url, "poet name": "p", "poem language type": "فصحى"}
+
+
+@pytest.mark.parametrize("label,key", [("بحر الطويل", "taweel"), ("مجزوء الكامل", "kamel"), ("مخلع البسيط", "baseet"),
+                                       ("المتدارك (الخبب)", "mutadarak"), ("خبب", "mutadarak"), ("المتقارب", "mutakareb"),
+                                       ("نثرية", None), (None, None), ("عمودية", None)])
+def test_meter_labels(label, key):
+    assert data.meter_key(label) == key
+
+
+def test_topics_and_titles():
+    assert data.topic_of("قصيدة وطنيه") == "حب الوطن" and data.topic_of("قصيدة عامه") is None and data.topic_of(None) is None
+    assert data.title_topic("في حب الوطن", POEM[0][0]) == "في حب الوطن"
+    assert data.title_topic("سلام على أرض", POEM[0][0]) is None          # just the first words of the poem
+
+
+def test_only_runs_of_scanning_verses_are_kept():
+    item = {"verses": [POEM[0], POEM[1], BROKEN, POEM[2], POEM[3], SAMPLE[0], SAMPLE[1]], "ok": [1, 1, 0, 1, 1, 1, 1]}
+    assert data.pieces({**item, "ok": [bool(x) for x in item["ok"]]}, 2, 8) == [[POEM[0], POEM[1]], [POEM[2], POEM[3], SAMPLE[0], SAMPLE[1]]]
+    long = {"verses": [POEM[0]] * 11, "ok": [True] * 11}
+    assert [len(p) for p in data.pieces(long, 2, 8)] == [6, 5]
+
+
+def test_prepare_keeps_vocalized_verses_that_scan(tmp_path):
+    rows = [row(POEM[:2] + [BROKEN] + POEM[2:], url="a"), row(SAMPLE, url="b", title="عهد الهوى"),
+            row([[strip_marks(a), strip_marks(b)] for a, b in POEM], url="bare"),
+            row(POEM, meter="نثرية", url="c"), row(POEM[:1], url="short")]
+    src = tmp_path / "c.jsonl"
+    src.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows), encoding="utf-8")
+    st = data.prepare(str(src), tmp_path / "d", min_density=0.6, workers=1, say=lambda m: None)
+    assert st["filtered_out"] == {"too few vowel marks": 1, "no known meter": 1, "too short or an odd number of hemistichs": 1}
+    pieces = [e for name in ("train", "val", "test") for e in data.read(tmp_path / "d" / f"{name}.jsonl")]
+    verses = [v for e in pieces for v in e["verses"]]
+    assert BROKEN not in verses and POEM[0] in verses and SAMPLE[0] in verses
+    assert all(scan_poem(e["verses"], meter="taweel").meter_accuracy == 1 for e in pieces)
+    assert {e["rawi_name"] for e in pieces} >= {"اللام"} and all(e["topic"] == "حب الوطن" for e in pieces)
+    seen = set((tmp_path / "d" / "seen.txt").read_text().split())
+    assert all(data.digest(h) in seen for e in data.read(tmp_path / "d" / "train.jsonl") for v in e["verses"] for h in v)
+
+
+def test_prompt_format():
+    p = fmt.prompt("kamel", 4, "مجزوء", "الراء", "ضمة", "الرثاء")
+    assert p.startswith("<|im_start|>user\n") and p.endswith("<|im_start|>assistant\n<think>\n\n</think>\n\n")
+    assert "البحر: الكامل (مجزوء)" in p and "القافية: الراء المضمومة" in p and "عدد الأبيات: 4" in p and "الموضوع: الرثاء" in p
+    bare = fmt.prompt("taweel", 2)
+    assert "القافية" not in bare and "الموضوع" not in bare
+    assert fmt.completion(POEM[:2]).count(" | ") == 2 and fmt.completion(POEM[:2]).endswith("<|im_end|>")
+
+
+class Canned:
+    """Stands in for OwnModel: same methods, answers from a list."""
+    from qareed.providers.own import OwnModel as _O
+    name, local, thinking, instructions, k, on_token = "own", True, None, False, 4, None
+    request_prompt = _O.request_prompt
+    write_poem = _O.write_poem
+    resample_verse = _O.resample_verse
+
+    def __init__(self, poem, fixes):
+        self.poem, self.fixes, self.prompts = poem, list(fixes), []
+
+    def complete(self, text, n_predict, temperature, stop):
+        self.prompts.append(text)
+        if "\n" in stop:
+            return self.fixes.pop(0) if self.fixes else BROKEN[0] + " | " + BROKEN[1]
+        return self.poem
+
+    def describe(self):
+        return "canned"
+
+    def generate(self, *a, **k):
+        raise AssertionError("the own model is never sent an instruction")
+
+
+def test_the_app_repairs_by_writing_the_verse_again():
+    draft = "\n".join(f"{a} | {b}" for a, b in [POEM[0], BROKEN, POEM[2], POEM[3]]) + fmt.END
+    p = Canned(draft, ["كلام | بلا وزن", f"{POEM[1][0]} | {POEM[1][1]}"])
+    r = compose("اكتب قصيدة عن حب الوطن على البحر الطويل", p, Options(count=4, rounds=1))
+    assert r.verses[1] == POEM[1] and r.stats["verse_ok"] == 4
+    assert r.critic is None and all(f["blind"] is None for f in r.flags)         # it can't do those
+    redo = [t for t in p.prompts if t != p.prompts[0]]
+    assert len(redo) == 4 and all(t.endswith(f"{POEM[0][0]} | {POEM[0][1]}\n") for t in redo)   # verse 2 after verse 1
+    assert "البحر: الطويل" in p.prompts[0] and "الموضوع: حب الوطن" in p.prompts[0]
+
+
+def test_a_request_without_a_meter_gets_al_tawil():
+    p = Canned("\n".join(f"{a} | {b}" for a, b in POEM) + fmt.END, [])
+    r = compose("اكتب قصيدة عن الوطن", p, Options(count=4, rounds=0))
+    assert r.meter == "taweel" and r.stats["verse_ok"] == 4
+
+
+def test_evaluation_picks_the_best_candidate_for_each_verse(tmp_path):
+    p = Canned("", [])
+    answers = []
+    for v in POEM:
+        answers += [f"{BROKEN[0]} | {BROKEN[1]}", "ليس بيتًا", f"{v[0]} | {v[1]}", f"{BROKEN[0]} | {BROKEN[1]}"]
+    p.fixes = answers
+    req = {"meter": "taweel", "form": "تام", "rawi": None, "rawi_name": None, "topic": "حب الوطن", "count": 4}
+    verses, tried = best_of(p, req, 4)
+    assert verses == POEM and tried == 16
+    s = score(verses, req, {data.digest(POEM[0][0])})
+    assert s["verse_ok"] == 4 and s["copied"] == 1 and s["marks"] == ["✓"] * 4
+
+
+def test_evaluation_requests_cover_meters_and_the_benchmark(tmp_path):
+    rows = [{"meter": m, "form": "تام", "rawi": "ل", "rawi_name": "اللام", "topic": "t", "title": None, "verses": POEM}
+            for m in ["taweel"] * 5 + ["kamel"] * 5]
+    (tmp_path / "test.jsonl").write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows), encoding="utf-8")
+    reqs = requests(tmp_path, 4)
+    assert [r["meter"] for r in reqs[:4]] == ["taweel", "kamel", "taweel", "kamel"] and len(reqs) == 10
+    assert as_request(reqs[-1]).meter == parse_request(reqs[-1]["text"]).meter == "ramal"

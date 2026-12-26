@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "qareed"
-version = "1.12.0"
+version = "1.13.0"
 description = "Arabic poetry generator with a prosody engine that checks and repairs meter and rhyme"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -21,6 +21,9 @@ dependencies = [
 
 [project.optional-dependencies]
 test = ["pytest>=8"]
+# Training Qareed's own model (train.ps1 / train.sh install these, and PyTorch with CUDA, in .venv-train).
+train = ["transformers>=4.51", "peft>=0.14", "datasets>=3.0", "accelerate>=1.0", "safetensors", "huggingface_hub",
+         "numpy", "pyyaml", "tqdm", "requests", "sentencepiece", "protobuf"]
 
 [project.scripts]
 qareed = "qareed.cli:main"

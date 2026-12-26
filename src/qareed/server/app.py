@@ -178,8 +178,8 @@ def create_app(provider: Provider | None = None) -> FastAPI:
 
         def work():
             t0 = time.time()
-            log.info("poem requested: model %s%s%s, %s", p.name, " (visitor's key)" if use_own else "",
-                     ", thinking" if body.think and getattr(p, "thinking", None) == "optional" else "", body.request[:60])
+            log.info("poem requested: model %s%s%s\n          %s", p.name, " (visitor's key)" if use_own else "",
+                     ", thinking" if body.think and getattr(p, "thinking", None) == "optional" else "", " ".join(body.request.split())[:200])
             try:
                 if lock.locked():
                     log.info("waiting: the model is busy with another poem")

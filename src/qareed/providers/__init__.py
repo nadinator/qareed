@@ -53,6 +53,12 @@ def available() -> list[dict]:
                     "ready": bool(platform_suffix()) and fits, "note": note, "local": True, "downloaded": have, "thinking": "optional",
                     "think_default": m.think and gpu_requested(),
                     "download_gb": m.download_gb})
+    from ..train.fmt import latest_model
+    own = latest_model()
+    out.append({"name": "own", "label": "Qareed's own model" + (f" ({own.stem})" if own else " (not trained yet)"),
+                "ready": bool(own and platform_suffix()), "local": True, "downloaded": True, "download_gb": 0,
+                "note": "a small open model fine-tuned on classical poetry" if own else "train it with train.ps1 or train.sh",
+                "thinking": None})
     for name, model in config.OPENROUTER_MODELS.items():
         out.append({"name": name, "label": f"{_openrouter_title(model)} via OpenRouter",
                     "ready": bool(os.environ.get("OPENROUTER_API_KEY")), "note": "set OPENROUTER_API_KEY to enable",
@@ -135,6 +141,9 @@ def resolve(name: str | None = None) -> Provider:
         return _cache[name]
     if name in config.LOCAL_BY_NAME:
         p: Provider = LlamaCpp(config.LOCAL_BY_NAME[name])
+    elif name in ("own", "qareed"):
+        from .own import OwnModel
+        p = OwnModel()
     elif name in config.CLAUDE_BY_NAME:
         from .anthropic import Claude
         key = os.environ.get("ANTHROPIC_API_KEY")
