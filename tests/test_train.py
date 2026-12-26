@@ -173,3 +173,44 @@ def test_unavailable_copies_are_skipped(tmp_path, monkeypatch):
     monkeypatch.setattr(data, "SOURCES", ("gone/ashaar", "also-gone/ashaar"))
     with pytest.raises(RuntimeError, match="(?s)gone/ashaar: Dataset.*also-gone/ashaar.*--source"):
         data.prepare("auto", tmp_path / "e", workers=1, say=lambda m: None)
+    with pytest.raises(RuntimeError, match="(?s)without a login.*train-00001-of-00002.parquet"):
+        data.prepare("auto", tmp_path / "e", workers=1, say=lambda m: None)
+
+
+def test_a_folder_of_parquet_files(tmp_path):
+    import shutil
+    original, _ = ashaar_files(tmp_path)
+    (tmp_path / "two").mkdir()
+    for n in "ab":
+        shutil.copy(original, tmp_path / "two" / f"{n}.parquet")
+    assert data.prepare(str(tmp_path / "two"), tmp_path / "d", workers=1, say=lambda m: None)["poems"] == 4
+
+
+@pytest.mark.parametrize("use_login", [False, True])
+def test_a_saved_login_is_not_sent(tmp_path, use_login):
+    """An expired login makes the Hub reject requests for public datasets, so training sends none, and stops once."""
+    import http.server, os, subprocess, sys, threading
+    sent = []
+
+    class Hub(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            sent.append(self.headers.get("authorization"))
+            self.send_response(401 if sent[-1] else 404)
+            self.send_header("content-length", "0")
+            self.end_headers()
+        do_HEAD = do_GET
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.HTTPServer(("127.0.0.1", 0), Hub)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{srv.server_port}"
+    env = {**os.environ, "HF_TOKEN": "hf_EXPIREDSECRET", "QAREED_HF_ENDPOINT": url, "HF_ENDPOINT": url, "PYTHONPATH": "src",
+           "HF_HOME": str(tmp_path / "hf"), "QAREED_TRAIN_DIR": str(tmp_path / "t"), "NO_PROXY": "127.0.0.1", "PYTHONUTF8": "1"}
+    if use_login:
+        env["QAREED_USE_HF_LOGIN"] = "1"
+    out = subprocess.run([sys.executable, "-m", "qareed", "train", "prepare"], env=env, capture_output=True, text=True, encoding="utf-8")
+    srv.shutdown()
+    assert out.returncode == 1 and sent and any(sent) == use_login
+    text = out.stdout + out.stderr
+    assert text.count("stopped") == 1 and "EXPIREDSECRET" not in text and "Traceback" not in text

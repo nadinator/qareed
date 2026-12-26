@@ -26,6 +26,8 @@ def friendly(f):
     def wrapper(*a, **k):
         try:
             return f(*a, **k)
+        except typer.Exit:                      # a RuntimeError too, and its message was already printed
+            raise
         except RuntimeError as e:
             console.print(Panel(Text(str(e)), title="stopped", border_style=ui.BAD, title_align="left"))
             raise typer.Exit(1)
@@ -37,6 +39,10 @@ def say(msg: str) -> None:
 
 
 def need_training_libraries() -> None:
+    from .hub import public_access
+    if not getattr(need_training_libraries, "done", False):
+        need_training_libraries.done = True
+        public_access(say)
     try:
         import peft, torch, transformers  # noqa: F401
     except ImportError as e:

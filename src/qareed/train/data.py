@@ -23,10 +23,9 @@ from typing import Callable, Iterable
 from ..engine import BY_KEY, normalize, scan_poem, strip_marks
 
 SOURCE = "auto"
-# The original Ashaar upload, then copies of it, tried in order. arbml/ashaar stopped being public in December 2026.
-# fuaf24/arabic-poetry-ashaar is a duplicate of it (same columns, 254,630 poems). arbml/Ashaar_dataset is the Ashaar
-# authors' own filtered version (212,499 poems, meter as a numbered label); its cleaning may have dropped some
-# letters, so it comes last, and the checker discards verses that no longer scan.
+# The original Ashaar upload, then copies of it, tried in order. fuaf24/arabic-poetry-ashaar is a duplicate of the
+# first (254,630 poems). arbml/Ashaar_dataset is the Ashaar authors' own filtered version (212,499 poems, meter as a
+# numbered label); its cleaning may have dropped some letters, so it comes last.
 SOURCES = ("arbml/ashaar", "fuaf24/arabic-poetry-ashaar", "arbml/Ashaar_dataset")
 COLUMNS = ("poem title", "poem meter", "poem verses", "poem theme", "poem url", "poet name", "poem language type")
 DIAC = re.compile("[\u064b-\u0652]")
@@ -168,10 +167,18 @@ class _Here:
         return map(f, items)
 
 
+from .hub import HUB, status  # noqa: E402
+
+
 def open_source(source: str):
     """A Hugging Face dataset name, or a local .parquet / .jsonl / .json file."""
     from datasets import load_dataset
     p = Path(source)
+    if p.is_dir():
+        files = sorted(str(f) for f in p.glob("*.parquet"))
+        if not files:
+            raise RuntimeError(f"{p} has no .parquet files")
+        return load_dataset("parquet", data_files=files, split="train")
     if p.exists():
         kind = {".parquet": "parquet", ".jsonl": "json", ".json": "json"}.get(p.suffix.lower())
         if not kind:
@@ -195,8 +202,14 @@ def load_rows(source: str = SOURCE, say: Callable[[str], None] = print):
                             "then run `hf auth login` in this window)")
             if n + 1 < len(names):
                 say(f"{name} can't be opened ({first}); trying {names[n + 1]}")
-    raise RuntimeError("Could not open the poetry corpus.\n" + "\n".join(why) + "\nIf you have the corpus as a file, "
-                       "run `.\\train.ps1 prepare --source <path to the .parquet file>`.")
+    text = "Could not open the poetry corpus.\n" + "\n".join(why)
+    if source == "auto":
+        text += (f"\nHugging Face's answer to a plain request without a login: {status(names[0])}\n"
+                 "You can also download the two files in your browser:\n"
+                 + "\n".join(f"  {HUB}/datasets/{names[0]}/resolve/main/data/train-0000{i}-of-00002.parquet" for i in (0, 1))
+                 + "\nPut them in a folder of their own and run:\n  .\\train.ps1 prepare --source <that folder>\n"
+                   "then the same command as before.")
+    raise RuntimeError(text)
 
 
 def columns(rows) -> tuple[list[str], list[str] | None]:
