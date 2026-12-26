@@ -132,7 +132,7 @@ def probe(model, tok, torch, device, autocast) -> tuple[int, int, list[str]]:
     """Write one short poem per probe request and count the verses that scan. Shows whether training helps."""
     from ..engine import scan_poem
     from ..pipeline.compose import parse_verse
-    ok = total = 0
+    ok = total = halves = 0
     shown = []
     model.eval()
     for meter, topic in PROBES:
@@ -146,9 +146,10 @@ def probe(model, tok, torch, device, autocast) -> tuple[int, int, list[str]]:
         if verses:
             s = scan_poem(verses, meter=meter)
             ok += sum(v.ok for v in s.verses)
+            halves += sum(h.ok for v in s.verses for h in v.hemis)
             shown.append(text.splitlines()[0][:120])
     model.train()
-    return ok, total, shown
+    return ok, total, shown + [f"{halves} of {2 * total} half-verses scan"]
 
 
 def train(data_dir: Path, run_dir: Path, s: Settings, say: Callable[[str], None] = print) -> dict:
@@ -235,7 +236,7 @@ def train(data_dir: Path, run_dir: Path, s: Settings, say: Callable[[str], None]
                "minutes": round(spent / 60, 1)}
         metrics.write(json.dumps({**rec, "probe": shown}, ensure_ascii=False) + "\n")
         metrics.flush()
-        say(f"saved: validation loss {vl:.3f}, {ok} of {total} probe verses scan" + (" (finished)" if final else ""))
+        say(f"saved: validation loss {vl:.3f}, {ok} of {total} probe verses scan ({shown[-1]})" + (" (finished)" if final else ""))
 
     t_start, last_save, window, window_tokens = time.time(), time.time(), [], 0
     t_window = time.time()

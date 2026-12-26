@@ -62,6 +62,16 @@ class OwnModel(LlamaCpp):
         return ("" if q.meter or before else "البحر: الطويل\n") + text
 
     def resample_verse(self, q: Request, verses: list[list[str]], i: int, k: int, rawi: str | None = None) -> list[str]:
-        """k fresh versions of verse i, each written after the verses before it."""
+        """New versions of verse i, written after the verses before it, half by half: k first halves, of which the
+        checker keeps those that scan best, then k second halves after each. A half-verse that scans is far more
+        likely than a whole verse that scans, so this finds good verses with far fewer tries."""
+        from ..engine import hemistich_cost
+        meter, form = q.meter or "taweel", q.form
         head = self.request_prompt(q, len(verses), rawi) + "".join(fmt.verse_line(v) + "\n" for v in verses[:i])
-        return parallel([lambda: self.complete(head, 120, 0.9, fmt.STOP + ["\n"])] * k)
+        firsts = parallel([lambda: self.complete(head, 70, 0.9, fmt.STOP + ["|", "\n"])] * k)
+        firsts = sorted({f.strip() for f in firsts if f.strip()}, key=lambda h: hemistich_cost(h, meter, 0, form, i == 0))
+        out = []
+        for h1 in firsts[:2]:                                   # the two best openings
+            seconds = parallel([lambda h1=h1: self.complete(f"{head}{h1} | ", 70, 0.9, fmt.STOP + ["\n", "|"])] * (k // 2 or 1))
+            out += [f"{h1} | {s.strip()}" for s in seconds if s.strip()]
+        return out

@@ -71,9 +71,12 @@ def arabic_request(p: dict) -> str:
 def score(verses: list[list[str]], p: dict, seen: set[str]) -> dict:
     verses = verses[:p["count"]]
     if not verses:
-        return {"verses": 0, "meter_ok": 0, "verse_ok": 0, "copied": 0, "density": 0.0, "marks": []}
+        return {"verses": 0, "meter_ok": 0, "halves_ok": 0, "broken_units": 0.0, "verse_ok": 0, "copied": 0,
+                "density": 0.0, "marks": []}
     s = scan_poem(verses, meter=p["meter"], rawi=p["rawi"], form=None if p["form"] == "تام" else p["form"])
     return {"verses": len(verses), "meter_ok": sum(v.ok for v in s.verses),
+            "halves_ok": sum(h.ok for v in s.verses for h in v.hemis),
+            "broken_units": round(sum(v.cost for v in s.verses), 1),
             "verse_ok": sum(s.verse_ok(i) for i in range(len(verses))),
             "copied": sum(digest(h) in seen for v in verses for h in v),
             "density": round(density(" ".join(h for v in verses for h in v)), 2),
@@ -107,7 +110,8 @@ def total(rows: list[dict]) -> dict:
     asked = sum(r["count"] for r in rows)
     got = lambda k: sum(r["score"][k] for r in rows)
     return {"requests": len(rows), "verses_asked": asked, "verses_written": got("verses"),
-            "on_meter": round(got("meter_ok") / asked, 3), "on_meter_and_rhyme": round(got("verse_ok") / asked, 3),
+            "on_meter": round(got("meter_ok") / asked, 3), "halves_on_meter": round(got("halves_ok") / (2 * asked), 3),
+            "broken_units_per_verse": round(got("broken_units") / max(1, got("verses")), 2), "on_meter_and_rhyme": round(got("verse_ok") / asked, 3),
             "poems_all_correct": sum(r["score"]["verse_ok"] == r["count"] for r in rows),
             "copied_hemistichs": got("copied"),
             "vowel_marks": round(sum(r["score"]["density"] for r in rows) / max(1, len(rows)), 2),
@@ -187,11 +191,13 @@ def report(model_path: Path, base_path: Path | None, summary: dict, results: dic
     lines = [f"# Qareed's own model: evaluation", "",
              f"Trained model: `{model_path.name}`" + (f". Base model: `{base_path.name}`." if base_path else "."),
              "Every verse is scored by Qareed's checker in the meter and rhyme the request named. "
-             f"\"+ checker\" means the trained model wrote each verse {k} times and the checker kept the best.", "",
-             "| | verses on meter | on meter and rhyme | poems fully correct | copied half-verses | vowel marks | seconds per poem |",
-             "|---|---|---|---|---|---|---|"]
+             f"\"+ checker\" means the trained model wrote {k} first halves for each verse, the checker kept the two that "
+             f"scanned best, the model wrote {k // 2} second halves after each, and the checker kept the best verse.", "",
+             "Half-verses on meter and broken units per verse show progress before whole verses scan.", "",
+             "| | verses on meter | half-verses on meter | broken units per verse | on meter and rhyme | poems fully correct | copied half-verses | vowel marks | seconds per poem |",
+             "|---|---|---|---|---|---|---|---|---|"]
     for name, t in summary.items():
-        lines.append(f"| {name} | {t['on_meter']:.0%} | {t['on_meter_and_rhyme']:.0%} | {t['poems_all_correct']} of {t['requests']} "
+        lines.append(f"| {name} | {t['on_meter']:.0%} | {t['halves_on_meter']:.0%} | {t['broken_units_per_verse']:g} | {t['on_meter_and_rhyme']:.0%} | {t['poems_all_correct']} of {t['requests']} "
                      f"| {t['copied_hemistichs']} | {t['vowel_marks']:.2f} | {t['seconds_per_poem']:g} |")
     lines += ["", "✓ scans and rhymes, ~ scans but breaks the rhyme, ✗ breaks the meter.", ""]
     for name, rows in results.items():

@@ -143,10 +143,11 @@ def cmd_eval(model: Optional[Path] = typer.Option(None, help="GGUF to test (defa
     summary = json.loads((out / "results.json").read_text(encoding="utf-8"))["summary"]
     from rich.table import Table
     t = Table(border_style=ui.FAINT, header_style=ui.DIM)
-    for c in ("", "on meter", "meter + rhyme", "poems fully correct", "copied half-verses", "s/poem"):
+    for c in ("", "on meter", "half-verses on meter", "broken units/verse", "meter + rhyme", "poems fully correct",
+              "copied half-verses", "s/poem"):
         t.add_column(c, justify="right")
     for name, s in summary.items():
-        t.add_row(name, f"{s['on_meter']:.0%}", f"{s['on_meter_and_rhyme']:.0%}", f"{s['poems_all_correct']}/{s['requests']}",
+        t.add_row(name, f"{s['on_meter']:.0%}", f"{s['halves_on_meter']:.0%}", f"{s['broken_units_per_verse']:g}", f"{s['on_meter_and_rhyme']:.0%}", f"{s['poems_all_correct']}/{s['requests']}",
                   str(s["copied_hemistichs"]), f"{s['seconds_per_poem']:g}")
     console.print(t)
     say(f"report: {out / 'report.md'}")
@@ -179,7 +180,7 @@ def cmd_all(name: str = typer.Option("main"), base: str = typer.Option("Qwen/Qwe
     if not (data_dir() / "train.jsonl").exists():
         cmd_prepare(source="auto", min_density=None, max_examples=40000, per_meter=4000, limit=prepare_limit, workers=None)
     if not (run_dir(name) / "adapter").exists():
-        cmd_run(name=name, base=base, epochs=1.0, hours=hours, limit=limit, batch_tokens=4096, lr=2e-4, rank=32)
+        cmd_run(name=name, base=base, epochs=2.0, hours=hours, limit=limit, batch_tokens=4096, lr=2e-4, rank=32)
         if not (run_dir(name) / "adapter").exists():
             return                                      # stopped early on purpose; run again to continue
     from .export import short

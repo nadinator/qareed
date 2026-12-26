@@ -128,6 +128,18 @@ def scan_poem(verses: list, meter: str | None = None, rawi: str | None = None, l
     return PoemScan(m, form_name, verses_out, ranking, analyse_rhyme(last, rawi), cov, margin)
 
 
+def hemistich_cost(text: str, meter: str, half: int, form: str | None = None, first_verse: bool = False) -> float:
+    """Broken units of one half-verse in a meter (0 = it scans): half 0 is the sadr, 1 the ajuz.
+    Used to pick half-verses one at a time while a poem is being written."""
+    if not strip_marks(text):
+        return float("inf")
+    units, _ = hemistich_units(text, darb=half == 1)
+    variants = readings(units, text, half == 1, False)
+    m = BY_KEY[meter]
+    forms = [f for f in m.forms if not form or f.name == form] or m.forms
+    return min(_best(variants, f.slots(half, first_verse))[0] for f in forms)
+
+
 def scan_text(text: str, meter: str | None = None) -> PoemScan:
     """Scan pasted text: one verse per line, hemistichs separated by | * # ... or 3 spaces."""
     lines = [l for l in str(text).splitlines() if strip_marks(l)]

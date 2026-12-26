@@ -69,20 +69,20 @@ def test_prompt_format():
 
 
 class Canned:
-    """Stands in for OwnModel: same methods, answers from a list."""
+    """Stands in for OwnModel: same methods. Whole poems come from `poem`; half-verses from `halves`, in order."""
     from qareed.providers.own import OwnModel as _O
     name, local, thinking, instructions, k, on_token = "own", True, None, False, 4, None
     request_prompt = _O.request_prompt
     write_poem = _O.write_poem
     resample_verse = _O.resample_verse
 
-    def __init__(self, poem, fixes):
-        self.poem, self.fixes, self.prompts = poem, list(fixes), []
+    def __init__(self, poem, halves):
+        self.poem, self.halves, self.prompts = poem, list(halves), []
 
     def complete(self, text, n_predict, temperature, stop):
         self.prompts.append(text)
-        if "\n" in stop:
-            return self.fixes.pop(0) if self.fixes else BROKEN[0] + " | " + BROKEN[1]
+        if "|" in stop:
+            return self.halves.pop(0) if self.halves else "كلام بلا وزن"
         return self.poem
 
     def describe(self):
@@ -92,14 +92,22 @@ class Canned:
         raise AssertionError("the own model is never sent an instruction")
 
 
-def test_the_app_repairs_by_writing_the_verse_again():
+def halves_for(verse, k=4):
+    """What the model answers for one verse: k first halves (one good), then k/2 second halves for each of the two
+    best openings (one good after the good opening)."""
+    return (["كلام بلا وزن", verse[0], "ليس شعرا هنا", "كلام بلا وزن"][:k]
+            + [BROKEN[1], verse[1]] + ["كلام بلا وزن", "ليس شعرا هنا"])
+
+
+def test_the_app_repairs_by_writing_the_verse_again_half_by_half():
     draft = "\n".join(f"{a} | {b}" for a, b in [POEM[0], BROKEN, POEM[2], POEM[3]]) + fmt.END
-    p = Canned(draft, ["كلام | بلا وزن", f"{POEM[1][0]} | {POEM[1][1]}"])
+    p = Canned(draft, halves_for(POEM[1]))
     r = compose("اكتب قصيدة عن حب الوطن على البحر الطويل", p, Options(count=4, rounds=1))
     assert r.verses[1] == POEM[1] and r.stats["verse_ok"] == 4
     assert r.critic is None and all(f["blind"] is None for f in r.flags)         # it can't do those
-    redo = [t for t in p.prompts if t != p.prompts[0]]
-    assert len(redo) == 4 and all(t.endswith(f"{POEM[0][0]} | {POEM[0][1]}\n") for t in redo)   # verse 2 after verse 1
+    redo = p.prompts[1:]
+    assert len(redo) == 8 and all(f"{POEM[0][0]} | {POEM[0][1]}\n" in t for t in redo)     # verse 2 after verse 1
+    assert sum(t.endswith(f"{POEM[1][0]} | ") for t in redo) == 2          # second halves after the opening that scans
     assert "البحر: الطويل" in p.prompts[0] and "الموضوع: حب الوطن" in p.prompts[0]
 
 
@@ -109,17 +117,21 @@ def test_a_request_without_a_meter_gets_al_tawil():
     assert r.meter == "taweel" and r.stats["verse_ok"] == 4
 
 
-def test_evaluation_picks_the_best_candidate_for_each_verse(tmp_path):
-    p = Canned("", [])
-    answers = []
-    for v in POEM:
-        answers += [f"{BROKEN[0]} | {BROKEN[1]}", "ليس بيتًا", f"{v[0]} | {v[1]}", f"{BROKEN[0]} | {BROKEN[1]}"]
-    p.fixes = answers
+def test_half_verses_are_checked_on_their_own():
+    from qareed.engine import hemistich_cost
+    assert hemistich_cost(POEM[0][0], "taweel", 0) == 0 and hemistich_cost(POEM[0][1], "taweel", 1) == 0
+    assert hemistich_cost(BROKEN[1], "taweel", 1) > 0 and hemistich_cost("", "taweel", 0) == float("inf")
+
+
+def test_evaluation_picks_the_best_half_verses():
+    p = Canned("", [h for v in POEM for h in halves_for(v)])
     req = {"meter": "taweel", "form": "تام", "rawi": None, "rawi_name": None, "topic": "حب الوطن", "count": 4}
     verses, tried = best_of(p, req, 4)
-    assert verses == POEM and tried == 16
+    assert verses == POEM and tried == 16                  # 4 verses, 2 openings x 2 second halves each
     s = score(verses, req, {data.digest(POEM[0][0])})
-    assert s["verse_ok"] == 4 and s["copied"] == 1 and s["marks"] == ["✓"] * 4
+    assert s["verse_ok"] == 4 and s["halves_ok"] == 8 and s["broken_units"] == 0 and s["copied"] == 1
+    s = score([POEM[0], BROKEN], req, set())
+    assert s["halves_ok"] == 3 and s["broken_units"] > 0 and s["marks"][1] == "✗"
 
 
 def test_evaluation_requests_cover_meters_and_the_benchmark(tmp_path):
