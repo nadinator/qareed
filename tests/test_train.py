@@ -214,3 +214,12 @@ def test_a_saved_login_is_not_sent(tmp_path, use_login):
     assert out.returncode == 1 and sent and any(sent) == use_login
     text = out.stdout + out.stderr
     assert text.count("stopped") == 1 and "EXPIREDSECRET" not in text and "Traceback" not in text
+
+
+def test_optional_gpu_kernels_are_off():
+    import os, subprocess, sys
+    code = ("from qareed.train.hub import public_access; public_access()\n"
+            "from transformers.integrations import hub_kernels as h\n"
+            "assert not getattr(h, '_kernels_enabled', lambda: False)()\n")
+    env = {k: v for k, v in os.environ.items() if k != "USE_HUB_KERNELS"}
+    subprocess.run([sys.executable, "-c", code], env={**env, "PYTHONPATH": "src"}, check=True)

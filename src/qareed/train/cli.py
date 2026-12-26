@@ -102,6 +102,11 @@ def cmd_run(name: str = typer.Option("main", help="run name: a folder under trai
         raise typer.Exit(1)
     out = train(data_dir(), r, Settings(base=base, epochs=epochs, hours=hours, limit=limit, batch_tokens=batch_tokens,
                                          lr=lr, rank=rank), say=say)
+    import gc
+    import torch
+    gc.collect()                                # the evaluation runs in this process too, and needs the GPU's memory
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
     console.print(Panel(Text(json.dumps(out, indent=1)), title="training", border_style=ui.ACCENT, title_align="left"))
 
 

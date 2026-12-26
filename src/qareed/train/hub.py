@@ -25,6 +25,9 @@ def saved_login() -> str | None:
 
 def public_access(say: Callable[[str], None] = lambda m: None) -> None:
     """Call before importing transformers or datasets: they read these settings once, on import."""
+    # On a GPU, transformers downloads optional speed-up kernels that need packages it doesn't install (triton).
+    os.environ["USE_HUB_KERNELS"] = "NO"
+    os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
     if os.environ.get("QAREED_USE_HF_LOGIN") == "1":
         return
     if where := saved_login():
