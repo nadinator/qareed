@@ -22,7 +22,13 @@ from typing import Callable, Iterable
 
 from ..engine import BY_KEY, normalize, scan_poem, strip_marks
 
-SOURCE = "arbml/ashaar"
+SOURCE = "auto"
+# The original Ashaar upload, then copies of it, tried in order. arbml/ashaar stopped being public in December 2026.
+# fuaf24/arabic-poetry-ashaar is a duplicate of it (same columns, 254,630 poems). arbml/Ashaar_dataset is the Ashaar
+# authors' own filtered version (212,499 poems, meter as a numbered label); its cleaning may have dropped some
+# letters, so it comes last, and the checker discards verses that no longer scan.
+SOURCES = ("arbml/ashaar", "fuaf24/arabic-poetry-ashaar", "arbml/Ashaar_dataset")
+COLUMNS = ("poem title", "poem meter", "poem verses", "poem theme", "poem url", "poet name", "poem language type")
 DIAC = re.compile("[\u064b-\u0652]")
 LETTER = re.compile("[\u0621-\u064a]")
 # The meter labels in Ashaar are Arabic names, sometimes with "بحر" or a form in front ("مجزوء الكامل").
@@ -78,13 +84,18 @@ def field(row: dict, name: str):
     return row.get(name, row.get(name.replace(" ", "_")))
 
 
-def candidates(rows: Iterable[dict], min_density: float, min_bayts: int, counts: Counter):
-    """Cheap filters before scanning: a known meter, whole verses, classical form, enough vowel marks."""
+def candidates(rows: Iterable[dict], min_density: float, min_bayts: int, counts: Counter,
+               meter_names: list[str] | None = None):
+    """Cheap filters before scanning: a known meter, whole verses, classical form, enough vowel marks.
+    meter_names: the label names when the meter column holds numbers."""
     for i, row in enumerate(rows):
         counts["poems"] += 1
         hemis = [normalize(h) for h in (field(row, "poem verses") or []) if isinstance(h, str)]
         hemis = [h for h in hemis if h]
-        key = meter_key(field(row, "poem meter"))
+        meter = field(row, "poem meter")
+        if meter_names and isinstance(meter, int) and 0 <= meter < len(meter_names):
+            meter = meter_names[meter]
+        key = meter_key(meter)
         if not key:
             counts["no known meter"] += 1
             continue
@@ -157,21 +168,46 @@ class _Here:
         return map(f, items)
 
 
-def load_rows(source: str):
-    """Rows of the corpus: a Hugging Face dataset name, or a local .parquet / .jsonl / .json file."""
+def open_source(source: str):
+    """A Hugging Face dataset name, or a local .parquet / .jsonl / .json file."""
     from datasets import load_dataset
     p = Path(source)
     if p.exists():
-        kind = {".parquet": "parquet", ".jsonl": "json", ".json": "json"}[p.suffix.lower()]
+        kind = {".parquet": "parquet", ".jsonl": "json", ".json": "json"}.get(p.suffix.lower())
+        if not kind:
+            raise RuntimeError(f"{p.name}: use a .parquet, .jsonl or .json file")
         return load_dataset(kind, data_files=str(p), split="train")
-    try:
-        return load_dataset(source, split="train")
-    except Exception as e:
-        if "gated" in str(e).lower() or "401" in str(e) or "403" in str(e):
-            raise RuntimeError(f"Hugging Face wants you to accept the terms of {source} first: open "
-                               f"https://huggingface.co/datasets/{source}, accept them while signed in, then run "
-                               "`hf auth login` in this window and try again.") from e
-        raise
+    return load_dataset(source, split="train")
+
+
+def load_rows(source: str = SOURCE, say: Callable[[str], None] = print):
+    """The corpus and the name it was opened from. "auto" tries SOURCES in order."""
+    names = list(SOURCES) if source == "auto" else [source]
+    why = []
+    for n, name in enumerate(names):
+        try:
+            return name, open_source(name)
+        except Exception as e:
+            first = (str(e).strip().splitlines() or [type(e).__name__])[0][:200]
+            why.append(f"{name}: {first}")
+            if "gated" in str(e).lower():
+                why[-1] += (f" (accept its terms at https://huggingface.co/datasets/{name} while signed in, "
+                            "then run `hf auth login` in this window)")
+            if n + 1 < len(names):
+                say(f"{name} can't be opened ({first}); trying {names[n + 1]}")
+    raise RuntimeError("Could not open the poetry corpus.\n" + "\n".join(why) + "\nIf you have the corpus as a file, "
+                       "run `.\\train.ps1 prepare --source <path to the .parquet file>`.")
+
+
+def columns(rows) -> tuple[list[str], list[str] | None]:
+    """The columns to keep (with spaces or underscores in their names), and the meter names if the meter is a number."""
+    keep = [c for c in rows.column_names if c in COLUMNS or c.replace("_", " ") in COLUMNS]
+    if not {"poem verses", "poem meter"} <= {c.replace("_", " ") for c in keep}:
+        raise RuntimeError(f"This corpus has no poem verses and poem meter columns; its columns are: "
+                           f"{', '.join(rows.column_names[:20])}")
+    meter_col = next(c for c in keep if c.replace("_", " ") == "poem meter")
+    names = getattr(rows.features.get(meter_col), "names", None)
+    return keep, names
 
 
 LEVELS = (0.7, 0.65, 0.6, 0.55, 0.5, 0.45)
@@ -185,15 +221,15 @@ def prepare(source: str = SOURCE, out: Path | None = None, min_density: float | 
     out = Path(out or work_dir() / "data")
     out.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
-    say(f"reading {source}")
-    rows = load_rows(source)
-    wanted = {"poem title", "poem meter", "poem verses", "poem theme", "poem url", "poet name", "poem language type"}
-    keep = [c for c in rows.column_names if c in wanted or c.replace("_", " ") in wanted]
+    say("reading the poetry corpus" + ("" if source == "auto" else f" {source}"))
+    source, rows = load_rows(source, say)
+    keep, meter_names = columns(rows)
     rows = rows.select_columns(keep)          # the nested HTML in "poem description" is slow to read and not needed
+    say(f"using {source}: {len(rows):,} poems")
     if limit:
         rows = rows.select(range(min(limit, len(rows))))
     counts: Counter = Counter()
-    items = list(candidates(rows, LEVELS[-1] if min_density is None else min_density, min_bayts, counts))
+    items = list(candidates(rows, LEVELS[-1] if min_density is None else min_density, min_bayts, counts, meter_names))
     say(f"{counts['poems']:,} poems, {len(items):,} worth scanning ({time.time() - t0:.0f} s)")
     workers = workers or max(1, (os.cpu_count() or 2) - 1)
     scanned: list[dict] = []

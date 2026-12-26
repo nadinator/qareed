@@ -129,3 +129,47 @@ def test_evaluation_requests_cover_meters_and_the_benchmark(tmp_path):
     reqs = requests(tmp_path, 4)
     assert [r["meter"] for r in reqs[:4]] == ["taweel", "kamel", "taweel", "kamel"] and len(reqs) == 10
     assert as_request(reqs[-1]).meter == parse_request(reqs[-1]["text"]).meter == "ramal"
+
+
+def ashaar_files(tmp_path):
+    """The two layouts of the corpus on Hugging Face, as local parquet files."""
+    from datasets import ClassLabel, Dataset, Features, Sequence, Value
+    desc = [[{"attrs": {"class": "x", "style": None}, "children": [{"text": "شعر"}]}]]
+    original = Dataset.from_list([{**row(POEM, url="a"), "poem description": desc[0]},
+                                  {**row(SAMPLE, url="b", meter="الطويل"), "poem description": desc[0]}])
+    original.to_parquet(tmp_path / "original.parquet")
+    names = ["السريع", "الكامل", "الطويل", "النثر"]
+    feats = Features({"poem_title": Value("string"), "poem_meter": ClassLabel(names=names),
+                      "poem_verses": Sequence(Value("string")), "poem_theme": Value("string"), "poem_url": Value("string"),
+                      "poet_name": Value("string"), "poem_language_type": Value("string"), "text": Value("string")})
+    authors = Dataset.from_dict({"poem_title": ["t", "u"], "poem_meter": [2, 3],
+                                 "poem_verses": [[h for v in POEM for h in v], [h for v in POEM for h in v]],
+                                 "poem_theme": ["قصيدة وطنيه", None], "poem_url": ["a", "c"], "poet_name": ["p", "q"],
+                                 "poem_language_type": [None, None], "text": ["<|bayt|> ...", "..."]}, features=feats)
+    authors.to_parquet(tmp_path / "authors.parquet")
+    return tmp_path / "original.parquet", tmp_path / "authors.parquet"
+
+
+@pytest.mark.parametrize("layout", [0, 1], ids=["original columns", "authors' version, meter as a number"])
+def test_both_layouts_of_the_corpus(tmp_path, layout):
+    src = ashaar_files(tmp_path)[layout]
+    st = data.prepare(str(src), tmp_path / "d", min_density=0.6, workers=1, say=lambda m: None)
+    assert st["source"] == str(src) and st["verses_that_scan"] == (len(POEM) + len(SAMPLE) if layout == 0 else len(POEM))
+    assert st.get("filtered_out", {}).get("no known meter", 0) == layout          # النثر is prose, not a meter
+
+
+def test_unavailable_copies_are_skipped(tmp_path, monkeypatch):
+    original, _ = ashaar_files(tmp_path)
+    monkeypatch.setattr(data, "SOURCES", ("gone/ashaar", "also-gone/ashaar", str(original)))
+    real, said = data.open_source, []
+
+    def fake(name):
+        if name.endswith("gone/ashaar"):
+            raise FileNotFoundError(f"Dataset '{name}' doesn't exist on the Hub or cannot be accessed.")
+        return real(name)
+    monkeypatch.setattr(data, "open_source", fake)
+    st = data.prepare("auto", tmp_path / "d", min_density=0.6, workers=1, say=said.append)
+    assert st["source"] == str(original) and any("gone/ashaar can't be opened" in s for s in said)
+    monkeypatch.setattr(data, "SOURCES", ("gone/ashaar", "also-gone/ashaar"))
+    with pytest.raises(RuntimeError, match="(?s)gone/ashaar: Dataset.*also-gone/ashaar.*--source"):
+        data.prepare("auto", tmp_path / "e", workers=1, say=lambda m: None)

@@ -56,7 +56,8 @@ def run_dir(name: str) -> Path:
 
 @app.command("prepare")
 @friendly
-def cmd_prepare(source: str = typer.Option("arbml/ashaar", help="Hugging Face dataset, or a local .parquet/.jsonl file"),
+def cmd_prepare(source: str = typer.Option("auto", help="Hugging Face dataset or a local .parquet/.jsonl file; "
+                                                       "auto: the Ashaar corpus or a copy of it"),
                 min_density: Optional[float] = typer.Option(None, help="vowel marks per letter a poem needs (0.8 is fully "
                                                             "vocalized); default: as many as leave 12,000 pieces"),
                 max_examples: int = typer.Option(40000), per_meter: int = typer.Option(4000),
@@ -146,7 +147,7 @@ def cmd_pilot(limit: int = typer.Option(3000), n: int = typer.Option(24), prepar
     """A quick test, about half an hour: Qwen3-0.6B on 3,000 poems, then the evaluation. It shows whether training
     helps before the long run."""
     if not (data_dir() / "train.jsonl").exists():
-        cmd_prepare(source="arbml/ashaar", min_density=None, max_examples=40000, per_meter=4000, limit=prepare_limit, workers=None)
+        cmd_prepare(source="auto", min_density=None, max_examples=40000, per_meter=4000, limit=prepare_limit, workers=None)
     base = "Qwen/Qwen3-0.6B"
     if not (run_dir("pilot") / "adapter").exists():
         cmd_run(name="pilot", base=base, epochs=1.0, hours=None, limit=limit, batch_tokens=4096, lr=3e-4, rank=32)
@@ -165,7 +166,7 @@ def cmd_all(name: str = typer.Option("main"), base: str = typer.Option("Qwen/Qwe
             prepare_limit: Optional[int] = typer.Option(None), n: int = typer.Option(48)):
     """Every step that isn't done yet: prepare, run, export, eval."""
     if not (data_dir() / "train.jsonl").exists():
-        cmd_prepare(source="arbml/ashaar", min_density=None, max_examples=40000, per_meter=4000, limit=prepare_limit, workers=None)
+        cmd_prepare(source="auto", min_density=None, max_examples=40000, per_meter=4000, limit=prepare_limit, workers=None)
     if not (run_dir(name) / "adapter").exists():
         cmd_run(name=name, base=base, epochs=1.0, hours=hours, limit=limit, batch_tokens=4096, lr=2e-4, rank=32)
         if not (run_dir(name) / "adapter").exists():
