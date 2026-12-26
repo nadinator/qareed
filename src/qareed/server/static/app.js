@@ -88,7 +88,7 @@ function verseHTML(v, i, extra) {
   const fl = extra.flags && extra.flags[i];
   if (fl && fl.original && fl.original.flagged) notes.push(`<span class="e">${fl.original.exact ? "A half-verse matches a verse in the corpus" : "Very close to verses in the corpus"}</span>`);
   if (fl && fl.blind === false && v.ok) notes.push('<span class="e">Breaks the meter when vocalized again without being told the meter</span>');
-  const bad = !v.verse_ok, fixing = extra.fixing === i;
+  const bad = !v.verse_ok, fixing = !!extra.fixing && extra.fixing.includes(i);
   if (fixing) notes.unshift('<span class="w">Being rewritten now…</span>');
   return `<div class="verse${bad ? " bad" : ""}${fixing ? " fixing" : ""}" data-i="${i}" dir="rtl"><span class="num" aria-label="Verse ${i + 1}">${i + 1}</span>` +
     v.hemis.map((h, k) => `<div class="hemi ${k ? "a" : "s"}"><span class="txt" lang="ar">${esc(h.text)}</span><div class="feet">${h.feet.map(footHTML).join("")}</div></div>`).join("") +
@@ -243,25 +243,44 @@ function localHints() {
   $("optRounds").value = "2";
   const th = p && p.thinking;
   $("thinkRow").hidden = !th;
-  $("optThink").checked = th === "always"; $("optThink").disabled = th === "always";
-  $("thinkNote").textContent = th === "always" ? "Claude always does." : local
-    ? "The model works through the meter before the draft and before each repair. Several times slower, even with a GPU." : "The model works through the meter before the draft and before each repair. Slower, and costs more.";
+  $("optThink").checked = th === "always" || !!(p && p.think_default); $("optThink").disabled = th === "always";
+  $("thinkNote").textContent = th === "always" ? "This model always does." : local
+    ? (/4B/.test(p.label) ? "Recommended for this small model. " : "") + "The model works through the meter before the draft and before each repair. Several times slower, even with a GPU." : p && p.api === "fanar" ? "Before each repair only: Fanar-Diwan itself doesn't think. Slower." : "The model works through the meter before the draft and before each repair. Slower, and costs more.";
 }
 
-// ---------- the visitor's own Anthropic key ----------
-// Kept in sessionStorage: this tab only, gone when the tab closes.
-const KEY = "qareed.anthropic";
-const loadKey = () => { try { return sessionStorage.getItem(KEY) || ""; } catch (e) { return ""; } };
-const saveKey = k => { try { if (k) sessionStorage.setItem(KEY, k); else sessionStorage.removeItem(KEY); } catch (e) { /* not remembered */ } };
+// ---------- the visitor's own API key ----------
+// Kept in sessionStorage: this tab only, gone when the tab closes. One per company.
+const KEYS = {
+  anthropic: { company: "Anthropic", hint: "sk-ant-…", shape: /^sk-ant-[\w-]{10,}$/, wrong: "That doesn't look like an Anthropic API key. Keys start with sk-ant-.",
+    msg: "Claude runs on your own Anthropic account, and each poem is billed to it.",
+    get: 'Keys are made in the <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener">Claude Console</a>.' },
+  gemini: { company: "Gemini", hint: "", shape: /^[!-~]{8,}$/, wrong: "That doesn't look like a Gemini API key: it should be one line without spaces.",
+    msg: "A key from Google AI Studio is free and needs no billing account. On the free tier, Google may use the requests to improve its products.",
+    get: '<a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Get a free key</a>.' },
+  fanar: { company: "Fanar", hint: "", shape: /^[!-~]{8,}$/, wrong: "That doesn't look like a Fanar API key: it should be one line without spaces.",
+    msg: "Fanar runs on QCRI's servers with your own Fanar key.",
+    get: '<a href="https://api.fanar.qa/request" target="_blank" rel="noopener">Request a key from Fanar</a>.' },
+};
+const chosen = () => state.providers.find(x => x.name === $("optProvider").value);
+const keyId = p => "qareed." + p.api;
+const loadKey = p => { try { return sessionStorage.getItem(keyId(p)) || ""; } catch (e) { return ""; } };
+const saveKey = (p, k) => { try { if (k) sessionStorage.setItem(keyId(p), k); else sessionStorage.removeItem(keyId(p)); } catch (e) { /* not remembered */ } };
 const needsKey = p => !!(p && p.own_key && !p.ready);
 function keyError(msg) { $("keyErr").textContent = msg || ""; $("keyErr").hidden = !msg; if (msg) $("apiKey").focus(); }
 function keyBox() {
-  $("keybox").hidden = !needsKey(state.providers.find(x => x.name === $("optProvider").value));
+  const p = chosen(), need = needsKey(p);
+  $("keybox").hidden = !need;
+  $("apiKey").value = need ? loadKey(p) : "";
+  if (need) {
+    const k = KEYS[p.api];
+    $("keyLabel").textContent = `Your ${k.company} API key`; $("apiKey").placeholder = k.hint;
+    $("keyMsg").textContent = k.msg; $("keyGet").innerHTML = k.get;
+  }
   $("keyForget").hidden = !$("apiKey").value;
   keyError("");
 }
 $("apiKey").addEventListener("input", () => { $("keyForget").hidden = !$("apiKey").value; keyError(""); });
-$("keyForget").addEventListener("click", () => { $("apiKey").value = ""; saveKey(""); keyBox(); $("apiKey").focus(); });
+$("keyForget").addEventListener("click", () => { saveKey(chosen(), ""); keyBox(); $("apiKey").focus(); });
 
 const gb = n => (n / 1e9).toFixed(n < 1e10 ? 2 : 1);
 function downloadText(d) {
@@ -286,11 +305,12 @@ $("composeForm").addEventListener("submit", async e => {
     think: $("optThink").checked,
   };
   if (body.request.length < 2) { $("req").focus(); return; }
-  if (needsKey(state.providers.find(x => x.name === body.provider))) {
-    const key = $("apiKey").value.trim();
-    if (!key) return keyError("Enter your API key to use Claude, or pick one of the open models.");
-    if (!/^sk-ant-[\w-]{10,}$/.test(key)) return keyError("That doesn't look like an Anthropic API key. Keys start with sk-ant-.");
-    keyError(""); saveKey(key); body.api_key = key;
+  const who = chosen();
+  if (needsKey(who)) {
+    const key = $("apiKey").value.trim(), k = KEYS[who.api];
+    if (!key) return keyError(`Enter your ${k.company} API key to use this model, or pick one of the open models.`);
+    if (!k.shape.test(key)) return keyError(k.wrong);
+    keyError(""); saveKey(who, key); body.api_key = key;
   }
   steps.innerHTML = "";
   state.abort = new AbortController();
@@ -320,11 +340,12 @@ $("composeForm").addEventListener("submit", async e => {
       } else if (ev === "thinking") {
         const far = `${d.tokens.toLocaleString("en")} of up to ${d.budget.toLocaleString("en")} tokens`;
         if (fixing == null) setPhase("working", "Thinking before the draft", `The model is working through the meter: ${far}.`);
-        else if (cur && cur.base) cur.set(`${cur.base}: verse ${fixing + 1}, thinking (${far})…`);
+        else if (cur && cur.base) cur.set(`${cur.base}: verse ${fixing[0] + 1}, thinking (${far})…`);
       } else if (ev === "stage") {
         step(d.label);
         cur.base = d.label;
-        if (d.stage === "draft") setPhase("working", "Writing the first draft", "Verses appear as the model writes them. They are checked when the draft is complete.");
+        if (d.stage === "vowels") setPhase("working", "Adding vowel marks", "The poem came without vowels, and the meter can't be checked without them. The words stay the same.");
+        else if (d.stage === "draft") setPhase("working", "Writing the first draft", "Verses appear as the model writes them. They are checked when the draft is complete.");
         else if (d.stage === "repair") {
           const r = (d.label.match(/round (\d+)/) || [])[1] || "1";
           setPhase("working", `Draft: repair round ${r} of ${rounds}`, `${plural(d.verses.length, "verse")} broke the meter and ${d.verses.length === 1 ? "is" : "are"} being rewritten. Red verses are not final.`);
@@ -342,8 +363,8 @@ $("composeForm").addEventListener("submit", async e => {
           rounds ? `${ok} of ${n} verses scan. The others go back to the model next.` : `${ok} of ${n} verses scan. Repairs are off, so this is close to final.`);
         redraw();
       } else if (ev === "repair_start") {
-        fixing = d.verse; redraw();
-        if (cur && cur.base) cur.set(`${cur.base}: verse ${d.verse + 1}…`);
+        fixing = d.verses || [d.verse]; redraw();
+        if (cur && cur.base) cur.set(d.verses ? `${cur.base}: ${plural(d.verses.length, "verse")} in one request…` : `${cur.base}: verse ${d.verse + 1}…`);
       } else if (ev === "repair_done") {
         if (d.accepted) repaired.add(d.verse);
         fixing = null; scan = d.scan; redraw();
@@ -417,7 +438,7 @@ function renderMethod(d) {
   </div>
   <h3>The model on this server</h3>
   <p>The site's default model is Qwen3.5-9B, an open model that runs on this machine with llama.cpp, so nothing is sent to an outside AI service. One fully vocalized verse is about 60 tokens, and a four-verse poem with repairs is about 1,500, so the time per poem depends on the processor: a minute or two on a recent laptop, several minutes on a small server. A grammar makes the model answer in the exact verse format, with no explanations. Verses made of foot names, loops on one word ("أَنَا أَنَا أَنَا") and copies of the example verse are discarded, and the model is asked for replacements until the poem has the number of verses requested. Repairs sample two candidates per broken verse, for two rounds, and the critic is off unless you tick it. With “Let it think before writing”, the model first works through the meter in private, up to about 4,000 tokens before the draft and 2,000 before each repair, and then writes one considered rewrite per broken verse instead of two quick ones. It takes several times longer. The time estimate comes from how fast the model is writing and from earlier poems with the same model on this machine.</p>
-  <p>The menu also offers bigger open Qwen models when the machine has the memory for them: Qwen3.8-27B (24 GB) and Qwen3.6-35B-A3B (32 GB), and a compact version of each, squeezed to 2 or 3 bits per weight, for machines with 18 GB. The 35B model is a mixture of experts that uses about 3B of its parameters for each token, so it runs much faster than its size suggests; the 27B model uses all of them and is slow without a GPU. Each is downloaded the first time it is chosen, and only one is loaded at a time. A model through an API (Claude, OpenRouter, OpenAI or Ollama) also works. The menu also offers Claude Opus 5.5, Sonnet 5.5 and Haiku 5.5, which run on your own Anthropic API key unless the server has one. In testing, Qwen3.5-9B rarely kept the meter, while verses written by Claude Opus 5.5 scanned.</p>
+  <p>Qwen3.5-4B (2.7 GB) is there for quick tests: its verses are poor when it writes straight away, so in GPU mode it thinks first unless you untick that. The menu also offers bigger open Qwen models when the machine has the memory for them: Qwen3.8-27B (24 GB) and Qwen3.6-35B-A3B (32 GB), and a compact version of each, squeezed to 2 or 3 bits per weight, for machines with 18 GB. The 35B model is a mixture of experts that uses about 3B of its parameters for each token, so it runs much faster than its size suggests; the 27B model uses all of them and is slow without a GPU. Each is downloaded the first time it is chosen, and only one is loaded at a time. A model through an API (Claude, OpenRouter, OpenAI or Ollama) also works. Google Gemini works with a free key: it repairs all broken verses of a round in one request, because the free tier allows few requests a day. Fanar-Diwan, the classical-poetry model of the Qatar Computing Research Institute (QCRI), is available with a Fanar API key. It writes the verses from the request, Fanar-C-2-27B vocalizes them if needed (three readings, keeping the one that scans best and never changing a letter) and does the repairs, and the same meter check applies. The menu also offers Claude Opus 5.5, Sonnet 5.5 and Haiku 5.5, which run on your own Anthropic API key unless the server has one. In testing, Qwen3.5-9B rarely kept the meter, while verses written by Claude Opus 5.5 scanned.</p>
   <h3>The prosody engine</h3>
   <p>It rewrites each half-verse in arudi writing, where what is pronounced is written: shadda doubles a letter, tanwīn adds a nūn, the connecting hamza (hamzat al-waṣl, ${ar("همزة الوصل")}) drops inside a line, the sun-letter lām assimilates, hidden long vowels are restored, the silent alif after the plural wāw is removed, and the last vowel of the verse is lengthened (ishbāʿ, ${ar("إشباع")}). Under each verse, every foot shows the part of the verse it covers. Feet cut across words, so a word split between two feet is marked with ـ, and a doubled letter or a long vowel that sounds on both sides of the cut appears in both. Hover over a foot to see its arudi spelling.</p>
   <p>The resulting voweled/silent sequence is aligned against every form of the 16 meters, full and shortened, with their licensed variations (ziḥāfāt, ${ar("زحافات")}, and ʿilal, ${ar("علل")}), as an approximate match with edit costs. The alignment says which foot broke, what was expected and what arrived, and the repair prompt sends exactly that back to the model.</p>
@@ -468,14 +489,14 @@ addEventListener("hashchange", route);
     fillSelect($("optProvider"), state.providers.map(p => [p.name, needsKey(p) ? `${p.label.split(" (")[0]} (your API key)` : LABELS[p.name] || p.label]));
     if (info.provider && state.providers.some(p => p.name === info.provider)) $("optProvider").value = info.provider;
     const sel = () => state.providers.find(p => p.name === $("optProvider").value);
-    const note = () => { const p = sel(); $("availNote").textContent = !p ? "No model is set up on this server." : p.local && !p.downloaded ? `The first poem with ${p.label.split(" (")[0]} downloads ${p.download_gb} GB, which takes a few minutes. Bigger models take longer per poem.${/compact/.test(p.label) ? " Compact models are squeezed to fit 18 GB of memory, at some cost in quality; close other big apps first." : ""}` : p.api === "anthropic" ? `${p.label.split(" (")[0]} runs on Anthropic's servers and thinks before it writes, so a poem takes a minute or two. ${needsKey(p) ? "The cost of each poem shows when it is finished." : "Each poem is billed to the server's API key; its cost shows when the poem is finished."}` : ""; };
+    const note = () => { const p = sel(); $("availNote").textContent = !p ? "No model is set up on this server." : p.local && !p.downloaded ? `The first poem with ${p.label.split(" (")[0]} downloads ${p.download_gb} GB, which takes a few minutes. Bigger models take longer per poem.${/compact/.test(p.label) ? " Compact models are squeezed to fit 18 GB of memory, at some cost in quality; close other big apps first." : ""}` : p.api === "gemini" ? "Uses the strongest free Gemini model that still has requests left today. It thinks before it writes, so a poem can take a few minutes. All broken verses are repaired in one request, to save the daily allowance." : p.api === "fanar" ? "Fanar-Diwan is a poetry model built by the Qatar Computing Research Institute (QCRI). It writes the verses; Fanar-C-2-27B adds vowel marks when they are missing and rewrites verses that break the meter." : p.api === "anthropic" ? `${p.label.split(" (")[0]} runs on Anthropic's servers and thinks before it writes, so a poem takes a minute or two. ${needsKey(p) ? "The cost of each poem shows when it is finished." : "Each poem is billed to the server's API key; its cost shows when the poem is finished."}` : ""; };
     $("optProvider").addEventListener("change", note);
     note();
     $("goBtn").disabled = !state.providers.length;
     if (info.gpu) $("gpuNote").hidden = false;
     if (info.needs_code && !loadCode()) $("codebox").hidden = false;
     localHints();
-    $("apiKey").value = loadKey(); keyBox();
+    keyBox();
     renderMeters();
     const s = info.sample;
     const scan = await api("api/scan", { text: s.verses.map(v => v.join(" | ")).join("\n"), meter: s.meter });

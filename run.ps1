@@ -1,6 +1,7 @@
 # One command on Windows: creates a private Python environment on first run, installs Qareed, starts it.
 #   .\run.ps1            interactive session
 #   .\run.ps1 serve      web interface
+#   .\run.ps1 serve -p gemini      web interface with Google Gemini; downloads no model
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8

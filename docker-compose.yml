@@ -6,6 +6,8 @@ services:
     tty: true
     environment:
       - ANTHROPIC_API_KEY
+      - FANAR_API_KEY
+      - GEMINI_API_KEY
       - OPENAI_API_KEY
       - OPENAI_BASE_URL
     volumes:
@@ -19,6 +21,8 @@ services:
       - "8765:8765"
     environment:
       - ANTHROPIC_API_KEY
+      - FANAR_API_KEY
+      - GEMINI_API_KEY
       - OPENAI_API_KEY
       - OPENAI_BASE_URL
     volumes:

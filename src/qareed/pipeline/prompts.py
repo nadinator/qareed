@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from ..engine import BY_KEY, EXAMPLES, LETTER_NAMES, Request
-from ..engine.scan import PoemScan, describe_errors
+from ..engine.footwords import word_grammar
+from ..engine.scan import PoemScan, describe_errors, scan_poem, split_verse
+from ..engine.units import foot_text
 
 SYSTEM = ("أنت شاعر عربي متمكّن من العروض الخليلي. تكتب بالعربية الفصحى المشكولة شكلًا تامًّا، "
           "وتلتزم بالصيغة المطلوبة حرفيًّا دون شرح.")
@@ -22,11 +24,26 @@ def meter_spec(key: str, form: str | None = None) -> str:
 # Grammars (GBNF) for llama.cpp. They make the local model's answer follow the format exactly: hemistichs of
 # vocalized Arabic words separated by " | ", one verse per line, the right number of lines, and nothing else.
 # Other providers ignore them, and the parser still accepts looser answers from those.
-_WORDS = r"""
-hemi ::= aword (" " aword){1,8}
-aword ::= achar{1,16}
-achar ::= [\u0621-\u063A\u0641-\u064A\u0671] [\u064B-\u0652\u0670]{0,2}
-"""
+# The rule for a word leaves out the names of the feet, so a model can't write فَعُولُنْ مَفَاعِيلُنْ and call it a verse.
+_WORDS = '\nhemi ::= aword (" " aword){1,8}\n' + word_grammar()
+
+NO_FEET = ("التفعيلات ميزان تقيس به فقط. لا تكتب «فعولن» ولا «مفاعيلن» ولا أي تفعيلة داخل القصيدة: "
+           "البيت الذي فيه تفعيلة يُرفض كله. كل كلمة في الشطرين كلمة عربية لها معنى.")
+
+
+SELF_CHECK = ("قبل أن تكتب الجواب قطّع كل شطر في تفكيرك حرفًا حرفًا: اكتب متحركاته وسواكنه، وقارنها بتفعيلات البحر، "
+              "وغيّر الكلمات حتى تطابقها كلها. لا تكتب التقطيع في الجواب.")
+
+
+def worked_example(key: str) -> str:
+    """A classical half-verse cut into its feet, to show that words fill the feet rather than name them."""
+    if key not in EXAMPLES:
+        return ""
+    s = scan_poem([split_verse(EXAMPLES[key])], meter=key)
+    h = s.verses[0].hemis[0]
+    if h.cost:
+        return ""
+    return "مثال على التقطيع: " + "، ".join(f"«{foot_text(h.text, h.units, f.units)}» وزنها {f.name}" for f in h.feet) + "."
 
 
 def grammar_poem(count: int, meter_line: bool = False) -> str:
@@ -36,6 +53,16 @@ def grammar_poem(count: int, meter_line: bool = False) -> str:
 
 def grammar_verses(count: int) -> str:
     return f'root ::= verse{{{count}}}\nverse ::= hemi " | " hemi "\\n"' + _WORDS
+
+
+def poem_request(q: Request, count: int, style: str = "classic") -> str:
+    """One plain sentence, for a poetry model that takes a request rather than instructions (Fanar-Diwan)."""
+    parts = [f"اكتب قصيدة {'حديثة اللغة' if style == 'modern' else 'فصيحة'} من {count} أبيات عن {q.topic or q.raw}"]
+    if q.meter:
+        parts.append(f"على البحر {BY_KEY[q.meter].ar}" + (f" ({q.form})" if q.form else ""))
+    if q.rawi:
+        parts.append(f"وقافيتها حرف {LETTER_NAMES.get(q.rawi, q.rawi)}")
+    return " ".join(parts) + "، مع التشكيل الكامل."
 
 
 def continue_poem(draft: str, so_far: list[str], missing: int) -> str:
@@ -66,6 +93,8 @@ def draft(q: Request, count: int, example: bool = True, style: str = "classic") 
         lines += ["", "الوزن: يجب أن يستقيم كل شطر على ما يلي:", meter_spec(q.meter, q.form)]
         if example and q.meter in EXAMPLES:
             lines.append(f"بيت قديم على هذا البحر لتلتقط إيقاعه (لا تنقل كلماته): {EXAMPLES[q.meter]}")
+            lines.append(worked_example(q.meter))
+        lines.append(NO_FEET)
     else:
         lines += ["", "الوزن: اختر بحرًا خليليًّا يناسب الموضوع، واذكره في سطر «البحر:»، والتزمه في كل شطر."]
     lines += ["", rhyme + " اجعل البيت الأول مصرَّعًا، ولا تكرّر كلمة القافية.", "", "القواعد:",
@@ -76,8 +105,8 @@ def draft(q: Request, count: int, example: bool = True, style: str = "classic") 
               "اكتب بهذه الصيغة وحدها دون أي شرح:", "العنوان: <عنوان قصير>"]
     if not q.meter:
         lines.append("البحر: <اسم البحر>")
-    lines += ["الصدر | العجز", f"(بيت في كل سطر، {n} أسطر)"]
-    return "\n".join(lines)
+    lines.append(f"ثم {n} أسطر، في كل سطر بيت كامل: كلمات الشطر الأول، ثم العلامة | ، ثم كلمات الشطر الثاني.")
+    return "\n".join(l for i, l in enumerate(lines) if l or (i and lines[i - 1]))
 
 
 # Short instructions for small local models. A 2B model copies whatever it sees: given the list of feet
@@ -123,8 +152,24 @@ def repair(q: Request, verse: list[str], scan: PoemScan, i: int) -> str:
         lines.append("الأخطاء التي وجدها المدقّق (/ متحرك، ٥ ساكن):\n" + "\n".join(errs))
     if scan.rhyme and scan.rhyme.per[i]:
         lines.append("مشكلة القافية: " + "، ".join(scan.rhyme.per[i]))
-    lines += ["حافظ على المعنى والقافية، وغيّر الكلمات لا الحركات، واشكل كل حرف.",
-              "اكتب البيت المصحّح وحده في سطر واحد بالصيغة: الصدر | العجز"]
+    lines += [NO_FEET, "حافظ على المعنى والقافية، وغيّر الكلمات لا الحركات، واشكل كل حرف.",
+              "اكتب البيت المصحّح وحده في سطر واحد: كلمات الشطر الأول، ثم العلامة | ، ثم كلمات الشطر الثاني."]
+    return "\n".join(lines)
+
+
+def repair_all(q: Request, verses: list[list[str]], scan: PoemScan, broken: list[int]) -> str:
+    """Every broken verse of a round in one request, for models with few requests to spend."""
+    lines = [f"في القصيدة التالية أبيات مكسورة الوزن أو القافية. أصلحها لتستقيم على {BY_KEY[q.meter].ar}.", meter_spec(q.meter, q.form)]
+    if scan.rhyme:
+        lines.append(f"قافية القصيدة: الرويّ {scan.rhyme.rawi_name} {scan.rhyme.vowel_name}.")
+    lines += ["", "القصيدة كاملة:"] + [f"{i + 1}) {a} | {b}" for i, (a, b) in enumerate(verses)]
+    lines += ["", "الأبيات المطلوب إصلاحها، وما وجده المدقّق فيها (/ متحرك، ٥ ساكن):"]
+    for i in broken:
+        faults = describe_errors(scan.verses[i]) + (list(scan.rhyme.per[i]) if scan.rhyme and scan.rhyme.per[i] else [])
+        lines.append(f"البيت {i + 1}: " + "؛ ".join(faults))
+    lines += ["", NO_FEET, SELF_CHECK, "حافظ على معنى كل بيت وعلى القافية، وغيّر الكلمات لا الحركات، واشكل كل حرف.",
+              f"اكتب الأبيات المصحّحة وحدها ({len(broken)})، كل بيت في سطر يبدأ برقمه في القصيدة ثم قوس: "
+              "رقم البيت) كلمات الشطر الأول | كلمات الشطر الثاني"]
     return "\n".join(lines)
 
 

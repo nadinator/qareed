@@ -2,12 +2,17 @@
 
 Override with environment variables if you want:
   QAREED_HOME            cache folder (default: ~/.cache/qareed, or %LOCALAPPDATA%\\qareed on Windows)
-  QAREED_PROVIDER        auto | local (= qwen-9b) | qwen-27b[-compact] | qwen-35b[-compact] | claude | claude-opus | claude-haiku
+  QAREED_PROVIDER        auto | local (= qwen-9b) | qwen-27b[-compact] | qwen-35b[-compact] | gemini | fanar | claude | claude-opus | claude-haiku
                          | openrouter | openai | ollama | mock
   QAREED_LOCAL_MODEL     Hugging Face repo of the default local model (default: unsloth/Qwen3.5-9B-GGUF)
   QAREED_LOCAL_QUANT     quantization to pick from that repo (default: Q4_K_M)
   QAREED_THINK_TOKENS    most tokens a Qwen model may think before the draft with "let it think" (default 4096;
                          half of that before each repair)
+  GEMINI_API_KEY         enables Google Gemini (free keys: https://aistudio.google.com/apikey)
+                         (QAREED_GEMINI_MODELS and QAREED_GEMINI_AIDES list the models to use, best first;
+                         QAREED_GEMINI_EFFORT = low | medium | high)
+  FANAR_API_KEY          enables Fanar, QCRI's Arabic models (request a key at https://api.fanar.qa/request)
+                         (QAREED_FANAR_POET, QAREED_FANAR_MODEL and FANAR_BASE_URL change what is called)
   QAREED_LOCAL_MODELS    which local models to offer, e.g. "local,qwen-35b" (default: all that fit in memory)
   ANTHROPIC_API_KEY      enables the Claude models: claude (Sonnet 5.5), claude-opus, claude-haiku
                          (QAREED_CLAUDE_MODEL replaces Sonnet 5.5; QAREED_CLAUDE_EFFORT = low | medium | high)
@@ -63,6 +68,7 @@ class LocalModel:
     memory_gb: int       # total memory the machine should have for it to run without swapping
     small: bool = False  # short instructions without the feet (small models copy them)
     fallbacks: tuple = ()
+    think: bool = False  # tick "let it think" by default (in GPU mode only: on a CPU it takes far too long)
     menu: bool = True    # False: too weak to offer unless nothing bigger fits; still works with -p
 
 
@@ -72,7 +78,7 @@ DEFAULT_LOCAL = "qwen-9b"
 LOCAL_MODELS = [
     LocalModel("qwen-2b", "Qwen3.5-2B", "unsloth/Qwen3.5-2B-GGUF", "Q4_K_M", 1.3, 4, small=True, menu=False,
                fallbacks=("lmstudio-community/Qwen3.5-2B-GGUF",)),
-    LocalModel("qwen-4b", "Qwen3.5-4B", "unsloth/Qwen3.5-4B-GGUF", "Q4_K_M", 2.7, 8, small=True, menu=False),
+    LocalModel("qwen-4b", "Qwen3.5-4B", "unsloth/Qwen3.5-4B-GGUF", "Q4_K_M", 2.7, 8, small=True, think=True),
     LocalModel(DEFAULT_LOCAL, "Qwen3.5-9B" if LOCAL_MODEL_REPO == "unsloth/Qwen3.5-9B-GGUF"
                else LOCAL_MODEL_REPO.split("/")[-1].replace("-GGUF", ""), LOCAL_MODEL_REPO, LOCAL_MODEL_QUANT, 5.7, 12),
     LocalModel("qwen-27b-compact", "Qwen3.8-27B compact", "unsloth/Qwen3.8-27B-GGUF", "UD-IQ3_XXS", 10.9, 18),
@@ -131,6 +137,16 @@ CLAUDE_MODELS = [
 CLAUDE_BY_NAME = {m.name: m for m in CLAUDE_MODELS} | {"claude-sonnet": CLAUDE_MODELS[1]}
 OPENAI_MODEL = os.environ.get("QAREED_OPENAI_MODEL", "gpt-4o-mini")
 OPENROUTER_MODEL = os.environ.get("QAREED_OPENROUTER_MODEL", "qwen/qwen3.6-35b-a3b")
+def _list(env: str, default: str) -> list[str]:
+    return [m.strip() for m in os.environ.get(env, default).split(",") if m.strip()]
+
+
+GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
+GEMINI_MODELS = _list("QAREED_GEMINI_MODELS", "gemini-helium,gemini-4-hydrogen,gemini-3.8-flash")       # best first; all have a free tier
+GEMINI_AIDES = _list("QAREED_GEMINI_AIDES", "gemini-3.6-flash,gemini-3.5-flash-lite")                   # blind test and critic
+FANAR_BASE_URL = os.environ.get("FANAR_BASE_URL", "https://api.fanar.qa/v1")
+FANAR_POET = os.environ.get("QAREED_FANAR_POET", "Fanar-Diwan")            # writes the verses
+FANAR_MODEL = os.environ.get("QAREED_FANAR_MODEL", "Fanar-C-2-27B")        # vowel marks, repairs, blind test, critic
 OPENROUTER_MODELS = {"openrouter": OPENROUTER_MODEL, "openrouter-27b": "qwen/qwen3.8-27b"}
 CONTEXT = 8192                  # room for the instructions, the thinking and the poem
 THINK_TOKENS = int(os.environ.get("QAREED_THINK_TOKENS", "4096"))      # most a model may think before a draft; half of it before a repair

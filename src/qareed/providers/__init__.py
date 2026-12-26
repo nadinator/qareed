@@ -9,7 +9,7 @@ import httpx
 
 from .. import config
 from .base import Provider, ProviderError, strip_think
-from .llamacpp import LlamaCpp, platform_suffix
+from .llamacpp import LlamaCpp, gpu_requested, platform_suffix
 
 _cache: dict[str, Provider] = {}
 
@@ -51,11 +51,18 @@ def available() -> list[dict]:
             note = "downloaded" if have else f"open model; downloads {m.download_gb:g} GB the first time it is used"
         out.append({"name": m.name, "label": f"{m.title} (open model{'' if have else f', {m.download_gb:g} GB download'})",
                     "ready": bool(platform_suffix()) and fits, "note": note, "local": True, "downloaded": have, "thinking": "optional",
+                    "think_default": m.think and gpu_requested(),
                     "download_gb": m.download_gb})
     for name, model in config.OPENROUTER_MODELS.items():
         out.append({"name": name, "label": f"{_openrouter_title(model)} via OpenRouter",
                     "ready": bool(os.environ.get("OPENROUTER_API_KEY")), "note": "set OPENROUTER_API_KEY to enable",
                     "thinking": "optional"})
+    out.append({"name": "gemini", "label": "Google Gemini (free tier)", "ready": bool(os.environ.get("GEMINI_API_KEY")),
+                "note": "free with a key from Google AI Studio; set GEMINI_API_KEY to enable", "api": "gemini",
+                "thinking": "always", "own_key": True})
+    out.append({"name": "fanar", "label": "Fanar-Diwan (QCRI)", "ready": bool(os.environ.get("FANAR_API_KEY")),
+                "note": "Qatar's Arabic poetry model; set FANAR_API_KEY to enable", "api": "fanar", "thinking": "optional",
+                "own_key": True})
     for cm in config.CLAUDE_MODELS:
         out.append({"name": cm.name, "label": f"{cm.title} (Anthropic API)", "ready": bool(os.environ.get("ANTHROPIC_API_KEY")),
                     "note": f"{cm.note}; set ANTHROPIC_API_KEY to enable", "api": "anthropic", "thinking": "always",
@@ -75,10 +82,30 @@ def _openrouter_title(model: str) -> str:
 
 
 KEY_SHAPE = re.compile(r"sk-ant-[A-Za-z0-9_-]{10,300}")
+PLAIN_KEY = re.compile(r"[!-~]{8,300}")          # Fanar and Google don't promise a format: any plain text without spaces
+
+# Where a provider that runs on the caller's own key gets it from: company, environment variable
+KEY_OWNER = {n: ("Anthropic", "ANTHROPIC_API_KEY") for n in config.CLAUDE_BY_NAME} | {
+    "fanar": ("Fanar", "FANAR_API_KEY"), "gemini": ("Gemini", "GEMINI_API_KEY")}
 
 
-def claude_with_key(name: str, key: str) -> Provider:
-    """A Claude provider for one request, with the caller's own key. Never cached, so the key goes with it."""
+def _fanar(key: str) -> Provider:
+    from .fanar import Fanar
+    return Fanar(key, config.FANAR_BASE_URL, config.FANAR_POET, config.FANAR_MODEL)
+
+
+def _gemini(key: str) -> Provider:
+    from .gemini import Gemini
+    return Gemini(key, config.GEMINI_BASE_URL, config.GEMINI_MODELS, config.GEMINI_AIDES,
+                  os.environ.get("QAREED_GEMINI_EFFORT", "").strip().lower() or None)
+
+
+def with_key(name: str, key: str) -> Provider:
+    """A provider for one request, with the caller's own key. Never cached, so the key goes with it."""
+    if name in ("fanar", "gemini"):
+        if not PLAIN_KEY.fullmatch(key):
+            raise ProviderError(f"That doesn't look like a {KEY_OWNER[name][0]} API key: it should be one line without spaces.")
+        return _fanar(key) if name == "fanar" else _gemini(key)
     from .anthropic import Claude
     if not KEY_SHAPE.fullmatch(key):
         raise ProviderError("That doesn't look like an Anthropic API key. Keys start with sk-ant-.")
@@ -93,6 +120,8 @@ def resolve(name: str | None = None) -> Provider:
             name = "claude"
         elif os.environ.get("OPENAI_API_KEY"):
             name = "openai"
+        elif os.environ.get("GEMINI_API_KEY"):
+            name = "gemini"
         elif os.environ.get("OPENROUTER_API_KEY"):
             name = "openrouter"
         elif platform_suffix() is None and ollama_models():
@@ -113,6 +142,16 @@ def resolve(name: str | None = None) -> Provider:
             raise ProviderError("Set ANTHROPIC_API_KEY to use Claude, or drop --provider to use the local model.")
         cm = config.CLAUDE_BY_NAME[name]
         p = Claude(key, cm.model, cm.title, name=cm.name, price=cm.price)
+    elif name == "gemini":
+        key = os.environ.get("GEMINI_API_KEY", "").strip()
+        if not key:
+            raise ProviderError("Set GEMINI_API_KEY to use Gemini. Keys are free at https://aistudio.google.com/apikey.")
+        p = _gemini(key)
+    elif name == "fanar":
+        key = os.environ.get("FANAR_API_KEY", "").strip()
+        if not key:
+            raise ProviderError("Set FANAR_API_KEY to use Fanar. Request a key at https://api.fanar.qa/request.")
+        p = _fanar(key)
     elif name == "openai":
         from .openai_compat import OpenAICompatible
         key = os.environ.get("OPENAI_API_KEY")
@@ -141,7 +180,7 @@ def resolve(name: str | None = None) -> Provider:
         p = Mock()
     else:
         local = ", ".join(m.name for m in config.LOCAL_MODELS)
-        raise ProviderError(f"Unknown provider '{name}'. Choose auto, local, {local}, claude, claude-opus, claude-haiku, "
+        raise ProviderError(f"Unknown provider '{name}'. Choose auto, local, {local}, gemini, fanar, claude, claude-opus, claude-haiku, "
                             "openrouter, openrouter-27b, openai, ollama or mock.")
     _cache[name] = p
     return p
@@ -152,4 +191,4 @@ def close_all() -> None:
         p.close()
 
 
-__all__ = ["Provider", "ProviderError", "available", "local_models", "resolve", "close_all", "strip_think"]
+__all__ = ["Provider", "ProviderError", "available", "local_models", "resolve", "with_key", "close_all", "strip_think"]

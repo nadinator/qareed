@@ -15,7 +15,7 @@ from typing import Callable
 from .. import config
 
 VERSE = 62            # tokens in one fully vocalized verse
-API_SECONDS = {"draft": 40 / 263, "repair": 30 / 186, "blind": 20 / 248, "critic": 15 / 200}    # per expected token
+API_SECONDS = {"draft": 40 / 263, "repair": 30 / 186, "blind": 20 / 248, "critic": 15 / 200, "vowels": 25 / 248}    # per expected token
 EVERY = 2.0           # seconds between updates while a call is running
 
 
@@ -51,10 +51,11 @@ def save(key: str, new: dict) -> None:
 
 class Eta:
     def __init__(self, key: str, api: bool, count: int, rounds: int, k: int, blind: bool, critic: bool,
-                 think_draft: int = 0, think_repair: int = 0, emit: Callable[[dict], None] = lambda d: None,
+                 think_draft: int = 0, think_repair: int = 0, vowels: bool = False, batch: bool = False, emit: Callable[[dict], None] = lambda d: None,
                  clock: Callable[[], float] = time.time):
         self.key, self.api, self.count, self.rounds, self.k = key, api, count, rounds, k
-        self.blind, self.critic, self.emit, self.clock = blind, critic, emit, clock
+        self.blind, self.critic, self.vowels, self.emit, self.clock = blind, critic, vowels, emit, clock
+        self.batch = batch                                      # one request repairs every broken verse of a round
         self.hist = load(key)
         share = self.hist.get("think_share", 0.8)               # how much of the thinking allowance gets used
         self.think = {"draft": think_draft * share, "repair": think_repair * share}
@@ -72,8 +73,8 @@ class Eta:
     # ---- sizes and speeds
     def work(self, unit: str, verses: int | None = None) -> float:
         n = self.count if verses is None else verses
-        return {"draft": VERSE * n + 15 + self.think["draft"], "repair": self.k * (VERSE + self.think["repair"]),
-                "blind": VERSE * n, "critic": 200}[unit]
+        return {"draft": VERSE * n + 15 + self.think["draft"], "repair": VERSE * self.count if self.batch else self.k * (VERSE + self.think["repair"]),
+                "blind": VERSE * n, "vowels": VERSE * n, "critic": 200}[unit]
 
     def _live(self) -> float | None:
         """Seconds per token of the running call, once enough tokens have come for it to mean something."""
@@ -109,7 +110,7 @@ class Eta:
         rounds_left = self.rounds - self.round
         carried = broken * (self.stay if self.round else 1.0)
         for _ in range(rounds_left):
-            repairs += carried
+            repairs += min(1.0, carried) if self.batch else carried
             carried *= self.stay
         for unit, times in [("repair", repairs)] + [(u, 1) for u in self.after]:
             if times:
@@ -126,7 +127,7 @@ class Eta:
 
     # ---- the run reports its progress here
     def plan(self) -> None:
-        self.after = [u for u, on in (("blind", self.blind), ("critic", self.critic)) if on]
+        self.after = [u for u, on in (("vowels", self.vowels), ("blind", self.blind), ("critic", self.critic)) if on]
 
     def start(self, unit: str, verses: int | None = None) -> None:
         self.unit, self.unit_t0, self.unit_tokens = unit, self.clock(), 0
@@ -149,12 +150,17 @@ class Eta:
                 self.queue = max(self.queue - 1, 0)
         self.unit = None
 
+    def skip(self, unit: str) -> None:
+        if unit in self.after:
+            self.after.remove(unit)
+
     def scanned(self, broken: int, of: int) -> None:
         self.broken, self.verses, self.draft_broken = broken, of, broken
 
     def start_round(self, broken: int) -> None:
         self.round += 1
-        self.queue = self.broken = broken
+        self.broken = broken
+        self.queue = 1 if self.batch else broken
 
     def no_more_repairs(self) -> None:
         self.round, self.queue = self.rounds, 0

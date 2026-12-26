@@ -86,7 +86,9 @@ It is made for a server with 8 CPUs, 16 GB of memory or more and a 50 GB disk (o
 | Provider | When it is used | Setup |
 |---|---|---|
 | `local` | the default when no API key is set: Qwen3.5-9B (`qwen-9b`) | nothing; downloaded on first use |
-| `qwen-27b-compact`, `qwen-35b-compact`, `qwen-27b`, `qwen-35b` | chosen in the menu or with `-p` | nothing; each is downloaded the first time it is chosen |
+| `qwen-4b`, `qwen-27b-compact`, `qwen-35b-compact`, `qwen-27b`, `qwen-35b` | chosen in the menu or with `-p` | nothing; each is downloaded the first time it is chosen |
+| `gemini` | chosen in the menu or with `-p`: Google's Gemini models on the free tier | a free key from Google AI Studio, yours or the visitor's (see below) |
+| `fanar` | chosen in the menu or with `-p`: Fanar-Diwan and Fanar-C-2-27B, from QCRI | a Fanar API key, yours or the visitor's (see below) |
 | `claude-opus`, `claude`, `claude-haiku` | chosen in the menu or with `-p`: Claude Opus 5.5, Sonnet 5.5, Haiku 5.5 | an Anthropic API key, yours or the visitor's (see below) |
 | `openai` | `OPENAI_API_KEY` is set (any OpenAI-compatible API via `OPENAI_BASE_URL`) | the key |
 | `ollama` | an Ollama server is running locally | `QAREED_OLLAMA_MODEL`, optional |
@@ -98,6 +100,7 @@ The local models are all open Qwen models run by llama.cpp. Only one is loaded a
 
 | Provider | Model | Download | Memory | Notes |
 |---|---|---|---|---|
+| `qwen-4b` | Qwen3.5-4B | 2.7 GB | 8 GB | small; meant to be used with "let it think", which the page ticks for it in GPU mode |
 | `qwen-9b` (`local`) | Qwen3.5-9B | 5.7 GB | 12 GB | the default |
 | `qwen-27b-compact` | Qwen3.8-27B, 3-bit | 10.9 GB | 18 GB | newest and densest; slow without a GPU |
 | `qwen-35b-compact` | Qwen3.6-35B-A3B, 2-bit | 12.3 GB | 18 GB | mixture of experts: about 3B of its 35B parameters work on each token, so it is much faster than its size suggests |
@@ -106,7 +109,7 @@ The local models are all open Qwen models run by llama.cpp. Only one is loaded a
 
 "Compact" files are the same models squeezed further, so an 18 GB machine can run them; some quality is lost. On an 18 GB Mac, run them with `--gpu` and close other big apps. macOS lets the GPU use only part of the memory, and llama.cpp puts whatever doesn't fit on the CPU.
 
-`qwen-2b` and `qwen-4b` still work with `-p`, but their poems are poor, so the menu shows one only when the machine can't run Qwen3.5-9B.
+`qwen-2b` still works with `-p`, but its poems are poor, so the menu shows it only when nothing bigger fits.
 
 `QAREED_LOCAL_MODELS=local,qwen-35b` limits the menu to those models, for example on a public server. `./run.sh setup -p qwen-35b-compact` downloads a model ahead of time.
 
@@ -125,6 +128,31 @@ The menu always offers three Claude models. If the server has no `ANTHROPIC_API_
 Claude 5.5 models think before they answer, and thinking is billed as output, so output is most of the cost. The low estimate is a draft that scans at once (3 calls: draft, blind test, critic). The high one is a draft where every verse needs both repair rounds (27 calls). The real figure is printed in the terminal log after each poem and shown on the page as "API cost". `QAREED_CLAUDE_EFFORT=low` (or `medium`, `high`) trades thinking depth for cost; unset, each model uses its own default. The three repair candidates for a verse are requested at the same time, so a poem takes about as long as a few calls in a row, typically one to two minutes.
 
 To cap the bill, buy prepaid credits in the Claude Console (the minimum is $5) and leave auto-reload off: when the credits run out, the API stops answering and Qareed shows the error. Nothing is charged beyond the balance. To pay for it yourself on the public server, add the key to `deploy/.env` (`ANTHROPIC_API_KEY=sk-ant-...`, and `QAREED_PROVIDER=claude` to make it the default) and run `sudo docker compose -f deploy/docker-compose.yml up -d`. `QAREED_MAX_PER_HOUR` limits poems per hour for all visitors together.
+
+### Google Gemini: free, no model download
+
+```
+.\run.ps1 serve -p gemini        Windows
+./run.sh serve -p gemini         Mac and Linux
+```
+
+It asks for a Gemini API key, hidden as you paste it. The key is used until you quit and is not saved. Get one at https://aistudio.google.com/apikey by signing in with a Google account. Don't link a billing account to its project: without one, Google can't charge for it, and requests beyond the free allowance are refused. Google may use free-tier requests and answers to improve its products.
+
+The free tier allows few requests, about 20 a day and 5 a minute for each strong model (https://aistudio.google.com/rate-limit shows the real figures for a key). So a poem takes at most 3 requests to a strong model, one for the draft and one for each repair round, which rewrites all the broken verses together. The blind test and the critic go to a lighter model. When a model has no requests left, Qareed moves to the next in the list and says so. `QAREED_GEMINI_MODELS` sets the list (default `gemini-helium,gemini-4-hydrogen,gemini-3.8-flash`), `QAREED_GEMINI_AIDES` the lighter models, and `QAREED_GEMINI_EFFORT` (`low`, `medium` or `high`) how long the model thinks.
+
+On a server, `GEMINI_API_KEY` in `deploy/.env` makes Gemini available to every visitor, who then share that key's daily allowance.
+
+### Fanar: QCRI's Arabic models
+
+[Fanar](https://fanar.qa) is the Arabic AI platform of the Qatar Computing Research Institute. Its poetry model, Fanar-Diwan, is a 1.46-billion-parameter model trained on classical poetry. The `fanar` provider ("Fanar-Diwan (QCRI)" in the menu) uses two Fanar models on one key:
+
+1. Fanar-Diwan gets the request as one Arabic sentence and writes the verses.
+2. If they come without vowel marks, Fanar-C-2-27B vocalizes the poem three times, and each verse keeps the reading that scans best. A reading that changes any letter is discarded.
+3. Qareed scans the poem, and Fanar-C-2-27B rewrites the verses that break the meter.
+
+If a key can't use Fanar-Diwan, Fanar-C-2-27B writes the poem and the page says so. Request a key at https://api.fanar.qa/request. Then either type it into the page, like a Claude key, or set `FANAR_API_KEY` (in `deploy/.env` on the server, which makes Fanar available to every visitor). `./run.sh bench -p fanar` measures how many of its verses scan before and after repair.
+
+The provider was written from the request format in the open-source [fanar-mcp](https://github.com/Blade-Labs/fanar-mcp) client and tested against a fake API, not yet with a real key. The terminal log prints each poem as received, which shows the cause if its layout isn't understood.
 
 ### The 35B model without a big machine
 
@@ -181,6 +209,7 @@ All model and backend code is Python. The browser only sends requests to the loc
 
 **Checks that the engine cannot do alone:**
 
+- **Fake verses.** Foot names such as فعولن مفاعيلن scan perfectly and mean nothing, so a model can cheat with them. `engine/footwords.py` rejects a verse if either half contains one (misspellings and tanween spellings included), or several words shaped like them. On the 55,440 MetRec verses it rejects 5, three of which are verses about prosody. For local models, the grammar also makes these words impossible to write.
 - **Blind re-vocalization.** A model can force a verse onto the meter by vowelling words wrongly. To catch this, Qareed strips the diacritics, asks the model to vocalize the verse again, and re-scans it. During the re-scan it allows poetic licences and keeps the rhyme word as written. A verse that scans only with the poet's own vowels is marked ⚑ for review, not rejected, because a correct verse can also fail this test.
 - **Corpus overlap.** The hemistichs and word 4-grams of 55,440 MetRec verses are stored in a Bloom filter: only hashes, no text. A poem that comes too close to the corpus is marked ≈.
 - **Critic.** The model scores the poem 1 to 5 on topic, imagery, coherence, language and originality. The critic is on by default for API models and off for the local model, where it is slow. It reports the model's opinion, not a measurement.

@@ -21,11 +21,11 @@ def _menu():
 def test_menu_by_memory(monkeypatch):
     at = lambda gb: monkeypatch.setattr(config, "memory_gb", lambda: gb)
     at(18.0)
-    assert _menu() == ["qwen-9b", "qwen-27b-compact", "qwen-35b-compact"]           # an 18 GB Mac
+    assert _menu() == ["qwen-4b", "qwen-9b", "qwen-27b-compact", "qwen-35b-compact"]           # an 18 GB Mac
     at(16.0)
-    assert _menu() == ["qwen-9b"]
+    assert _menu() == ["qwen-4b", "qwen-9b"]
     at(31.3)
-    assert "qwen-35b" in _menu() and "qwen-2b" not in _menu() and "qwen-4b" not in _menu()
+    assert "qwen-35b" in _menu() and "qwen-2b" not in _menu()
     at(7.75)
     assert _menu() == ["qwen-4b"]                                                  # nothing better fits
     assert "32 GB" in next(a["note"] for a in available() if a["name"] == "qwen-35b")
@@ -199,3 +199,12 @@ def test_three_claude_models_offered(monkeypatch):
     assert providers.resolve("claude-sonnet").model == "claude-sonnet-5-5"
     assert providers.resolve("claude-opus").price == (4.0, 20.0)
     providers._cache.clear()
+
+
+def test_small_model_thinks_by_default_only_with_a_gpu(monkeypatch):
+    monkeypatch.setattr(config, "memory_gb", lambda: 18.0)
+    on = lambda: [a["name"] for a in available() if a.get("think_default")]
+    monkeypatch.delenv("QAREED_GPU", raising=False)
+    assert on() == []
+    monkeypatch.setenv("QAREED_GPU", "1")
+    assert on() == ["qwen-4b"]

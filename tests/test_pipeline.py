@@ -216,3 +216,62 @@ def test_short_poems_are_topped_up():
     assert DEFAULT_VERSES == 4 and len(r.verses) == 4 and r.stats["verse_ok"] == 4
     assert [" | ".join(v) for v in r.verses] == good and r.title == "سلام"
     assert good[0] in prompts_seen[1] and "verse{3}" in grammars[1] and "verse{2}" in grammars[2]
+
+
+FAKES = ["فاعولُنْ مَفاعيلُنْ فاعولُنْ مَفاعيلُنْ | صُمْتُ عَلى حِبلِ الوِفاءِ فُضيلُ",       # from a real run
+         "فاعولُنْ مَفاعِلُنْ فاعولُنْ مَفاعِلُنْ | لُغتي حِبلٌ مَحبوبٌ منْ عيُلي",
+         "أُحِبُّ بِلَادِي كُلَّهَا وَسَمَاءَهَا | فَعُولٌ مَفَاعِيلٌ فَعُولٌ مَفَاعِلٌ",         # the same rhythm, spelled with tanween
+         "كَتَبْتُ فَعُولُنْ فِي كِتَابِ مَحَبَّتِي | وَأَحْبَبْتُ أَرْضِي وَالسَّمَاءَ وَأَهْلَهَا",
+         "مُسْتَفْعِ لُنْ فَاعِ لَاتُنْ | أُحِبُّ بِلَادِي كُلَّهَا"]
+
+
+def test_verses_made_of_foot_names_are_rejected():
+    from qareed.pipeline.compose import fake_lines, parse_verse
+    for line in FAKES:
+        assert parse_verse(line) is None, line
+    assert fake_lines("العنوان: وطن\n" + "\n".join(FAKES)) == len(FAKES)
+    for real in ("يَا فَاعِلَ الخَيْرِ هَذَا فِعْلُكَ الحَسَنُ | أَبْشِرْ بِخَيْرٍ فَإِنَّ اللهَ يَجْزِيكَا",
+                 "فَأُعْلِنُ حُبِّي لِلْبِلَادِ وَأَهْلِهَا | وَتُعْلِنُ أَرْضِي حُبَّهَا لِلْمَنَازِلِ"):
+        assert parse_verse(real), real
+
+
+def test_grammar_cannot_spell_a_foot():
+    from qareed.engine.footwords import FEET, word_grammar
+    rules = dict(l.split(" ::= ") for l in word_grammar().splitlines())
+
+    def spells(word):
+        at = rules["aword"]
+        for ch in word:
+            to = None
+            for alt in rules[at].split(" | "):
+                if alt != '""':
+                    sym, _, nxt = alt.split(" ")
+                    if sym == f'"{ch}"' or (sym[0] == "[" and ch in sym):
+                        to = nxt
+            if to in (None, "free"):
+                return to == "free"
+            at = to
+        return '""' in rules[at]
+    assert {"فعولن", "فاعولن", "مفاعيلن", "مستفعلن", "فاعلاتن", "وفعولن"} <= FEET
+    assert not any(spells(w) for w in FEET)
+    assert all(spells(w) for w in ("وطن", "فعل", "فاعل", "مفعول", "متن", "معلن", "فأعلن", "في", "من", "مستقبل", "فعلنا"))
+
+
+def test_a_model_that_copies_the_feet_is_asked_again_without_them():
+    from qareed.providers.base import Provider
+    seen, notes = [], []
+
+    class Copier(Provider):
+        name, label, local, small, thinking = "c", "c", True, True, "optional"
+
+        def generate(self, prompt, system=None, temperature=0.7, max_tokens=1024, on_text=None, grammar=None, think=0):
+            seen.append(prompt)
+            if len(seen) == 1:
+                return "العنوان: فَعُولُنْ مَفَاعِيلُنْ\n" + "\n".join(FAKES[:3]) + "\n" + " | ".join(GOOD[0])
+            return "\n".join(" | ".join(v) for v in GOOD[1:4])
+
+    r = compose("اكتب قصيدة عن حب الوطن على البحر الطويل", Copier(), Options(think=True, rounds=0, blind=False),
+                lambda k, d: notes.append(d["text"]) if k == "note" else None)
+    assert len(r.verses) == 4 and "فعولن" not in r.title and "مفاعيلن" not in r.title
+    assert any("Rejected 3 verses" in n for n in notes)
+    assert "مَفَاعِيلُنْ" in seen[0] and "مَفَاعِيلُنْ" not in seen[1]        # feet for thinking, then none after copying

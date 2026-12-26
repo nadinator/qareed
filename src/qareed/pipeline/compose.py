@@ -12,23 +12,27 @@ candidate only if it scans strictly better. Then three checks the engine cannot 
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
 from ..engine import BY_KEY, LETTER_NAMES, parse_request, scan_poem, split_verse, strip_marks
 from ..engine.request import ALIASES
+from ..engine.footwords import is_fake, is_foot
 from ..engine.scan import PoemScan, describe_errors
 from ..engine.units import foot_text
 from .. import config
 from ..providers.base import Provider, ProviderError, strip_think
+from ..providers.fanar import NoPoetryModel
 from .eta import Eta
 from . import originality, prompts
 
 Event = Callable[[str, dict], None]
 
 
+log = logging.getLogger("qareed")
 DEFAULT_VERSES = 4
 
 
@@ -75,10 +79,6 @@ class Result:
 
 LINE_NOISE = re.compile(r"^\s*(?:[-*•>#]+|\(?[0-9\u0660-\u0669]+[).:\-–]?)\s*")
 TEMPLATE = {"الصدر", "العجز", "الصدر | العجز"}
-# Words a confused model writes instead of a poem: the names of the feet, and the names of a verse's parts.
-_SCAFFOLD = {strip_marks(nm) for m in BY_KEY.values() for f in m.forms for h in (f.h1, f.h2) for slot in h for _, nm in slot}
-_SCAFFOLD |= {"صدر", "عجز", "الصدر", "العجز", "شطر", "الشطر", "تفعيلة", "التفعيلة", "تفعيلات"}
-
 
 def _norm_word(w: str) -> str:
     w = strip_marks(w).replace("ٱ", "ا").replace("أ", "ا").replace("إ", "ا")
@@ -110,14 +110,17 @@ def copies(verse: list[str], model_verse: str | None) -> bool:
     return bool(mw) and sum(w in rw for w in mw) >= 0.6 * len(mw)
 
 
+def plural(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
 def _plain(verse: list[str]) -> str:
     return " | ".join(" ".join(_norm_word(w) for w in h.split()) for h in verse)
 
 
-def is_scaffold(verse: list[str]) -> bool:
-    """True when most words of a verse are foot names or labels rather than words of a poem."""
-    words = [_norm_word(w) for h in verse for w in h.split()]
-    return bool(words) and sum(w in _SCAFFOLD for w in words) >= 0.4 * len(words)
+def fake_lines(text: str) -> int:
+    """How many verses of a model's answer are made of foot names (فعولن مفاعيلن) instead of words."""
+    return sum(is_fake(v) for v in (split_verse(LINE_NOISE.sub("", l)) for l in strip_think(text).splitlines()) if len(v) == 2)
 
 
 def parse_verse(line: str) -> list[str] | None:
@@ -129,9 +132,25 @@ def parse_verse(line: str) -> list[str] | None:
         return None
     if any(len(strip_marks(p).split()) < 2 or not _mostly_arabic(p) for p in parts):
         return None
-    if is_scaffold(parts) or is_degenerate(parts):
+    if is_fake(parts) or is_degenerate(parts):
         return None
     return parts
+
+
+def numbered_verses(text: str, wanted: list[int]) -> dict[int, list[str]]:
+    """Repaired verses from an answer like «2) شطر | شطر». Without numbers, they are taken in the order asked for."""
+    found: dict[int, list[str]] = {}
+    plain = []
+    for line in strip_think(text).splitlines():
+        m = re.match(r"\s*\W*([0-9٠-٩]{1,2})\s*[)\].:\-–ـ]\s*(.+)", line)
+        v = parse_verse(m[2] if m else line)
+        if v and m and int(m[1]) - 1 in wanted:
+            found.setdefault(int(m[1]) - 1, v)
+        elif v:
+            plain.append(v)
+    if not found and len(plain) == len(wanted):
+        found = dict(zip(wanted, plain))
+    return found
 
 
 def _mostly_arabic(text: str) -> bool:
@@ -157,9 +176,14 @@ def parse_poem(text: str) -> tuple[str, str | None, list[list[str]]]:
         else:
             h = LINE_NOISE.sub("", line.replace("**", "")).strip()
             if (len(strip_marks(h).split()) >= 2 and _mostly_arabic(h) and ":" not in h[:12]
-                    and not is_scaffold([h]) and not is_degenerate([h])):
+                    and "|" not in h and not is_fake([h]) and not is_degenerate([h])):
                 loose.append(h)
     if not verses and len(loose) >= 2:        # one hemistich per line, without separators: pair them up
+        if len(loose) % 2 and len(loose) > 2:
+            rest = sorted(len(h.split()) for h in loose[1:])
+            if len(loose[0].split()) < 0.75 * rest[len(rest) // 2]:       # a short odd line on top is a title
+                title = title or loose[0]
+                loose = loose[1:]
         verses = [[loose[i], loose[i + 1]] for i in range(0, len(loose) - 1, 2)]
     return title, meter, verses
 
@@ -207,7 +231,6 @@ def compose(text: str, provider: Provider, opts: Options | None = None, on_event
     if opts.meter:
         q = _with_meter(q, opts.meter)
     if opts.rawi:
-        from dataclasses import replace
         q = replace(q, rawi=opts.rawi)
     critic_on = opts.critic if opts.critic is not None else not local
     rounds = opts.rounds if opts.rounds is not None else 2
@@ -220,25 +243,48 @@ def compose(text: str, provider: Provider, opts: Options | None = None, on_event
     small = getattr(provider, "small", local) and not thinking      # a model that thinks can use the full meter spec
     draft_prompt = prompts.draft_small if small else prompts.draft
     repair_prompt = prompts.repair_small if small else prompts.repair
+    # Fanar-Diwan writes poems from a plain request and does nothing else; its provider answers the other prompts
+    # with a chat model.
+    poet = getattr(provider, "draft_poem", None)
+    batch = getattr(provider, "few_calls", False)       # every request counts: repair a whole round at once
+    aide = getattr(provider, "aide", provider)          # answers the blind test and the critic
+    reasons = thinking or getattr(provider, "thinking", None) == "always"
     emit("request", {"meter": q.meter, "meter_ar": BY_KEY[q.meter].ar if q.meter else None, "rawi": q.rawi,
                      "rawi_name": LETTER_NAMES.get(q.rawi) if q.rawi else None, "count": count, "topic": q.topic,
                      "form": q.form, "provider": provider.describe(),
                      "settings": {"rounds": rounds, "k": k, "blind": blind_on, "critic": critic_on, "example": example,
                                   "think": thinking}})
     eta = Eta(f"{provider.describe()}{' thinking' if thinking else ''}", not local, count, rounds, k, blind_on, critic_on,
-              td, tr, emit=lambda d: emit("eta", d))
+              0 if poet else td, tr, vowels=poet is not None, batch=batch, emit=lambda d: emit("eta", d))
     eta.plan()
     thought = _Thought(emit, eta)
     provider.on_token = thought
+    for p in {id(x): x for x in (provider, aide)}.values():
+        if hasattr(p, "on_note"):
+            p.on_note = lambda t: emit("note", {"text": t})
+
+    def ask_poet(n: int, head: str = "", rawi: str | None = None) -> str | None:
+        nonlocal poet
+        try:
+            text = poet(prompts.poem_request(replace(q, rawi=q.rawi or rawi), n, opts.style))
+        except NoPoetryModel as e:
+            emit("note", {"text": f"{str(e)[0].upper()}{str(e)[1:]} The chat model writes the poem instead."})
+            poet = None
+            return None
+        log.info("poem as received: %s", " / ".join(l.strip() for l in text.splitlines() if l.strip())[:600])
+        emit("draft_text", {"text": head + text})
+        return text
 
     # 1. draft
     emit("stage", {"stage": "draft", "label": "Writing the draft"})
     draft_text, title, verses = "", "", []
     for attempt in range(2):
-        shown = example and attempt == 0                   # a model that copied the example doesn't see it again
+        shown = example and attempt == 0 and not poet                   # a model that copied the example doesn't see it again
         eta.start("draft")
         thought.begin(td)
-        draft_text = provider.generate(draft_prompt(q, count, example=shown, style=opts.style), prompts.SYSTEM,
+        draft_text = (ask_poet(count) if poet else None) or provider.generate(
+                                       draft_prompt(q, count, example=shown, style=opts.style)
+                                       + (f"\n{prompts.SELF_CHECK}" if reasons and draft_prompt is prompts.draft else ""), prompts.SYSTEM,
                                        temperature=opts.temperature + 0.15 * attempt, max_tokens=180 * count + 200,
                                        on_text=lambda s: emit("draft_text", {"text": strip_think(s)}),
                                        grammar=prompts.grammar_poem(count, meter_line=not q.meter), **think_draft)
@@ -249,13 +295,18 @@ def compose(text: str, provider: Provider, opts: Options | None = None, on_event
         if model_verse and len(kept) < len(verses):
             emit("note", {"text": f"Dropped {len(verses) - len(kept)} verse(s) copied from the example verse."})
         verses = kept
+        if any(is_foot(w) for w in title.split()):
+            title = ""
+        if fakes := fake_lines(draft_text):
+            emit("note", {"text": f"Rejected {plural(fakes, 'verse')} made of the meter's foot names (such as فعولن) instead of words."})
+            draft_prompt = prompts.draft_small             # it copied the list of feet, so ask again without one
         if verses:
             break
         if attempt == 0:
             emit("note", {"text": "The model's answer was not a usable poem (for example, it repeated words, "
                                   "listed the meter's feet or copied the example); asking again."})
     # Unusable verses were dropped above, which can leave a poem short: ask for the missing ones.
-    for attempt in range(3):
+    for attempt in range(1 if batch else 3):
         missing = count - len(verses)
         if not verses or missing <= 0:
             break
@@ -265,11 +316,15 @@ def compose(text: str, provider: Provider, opts: Options | None = None, on_event
         ask = prompts.continue_poem(draft_prompt(q, missing, example=False, style=opts.style), so_far, missing)
         eta.start("draft", missing)
         thought.begin(tr)
-        more = provider.generate(ask, prompts.SYSTEM, temperature=opts.temperature + 0.1 * (attempt + 1),
+        rhyme = scan_poem(verses, meter=q.meter, form=q.form).rhyme if poet else None       # new verses should rhyme with these
+        more = (ask_poet(missing, head + "\n", rhyme.rawi if rhyme else None) if poet else None) or provider.generate(ask, prompts.SYSTEM, temperature=opts.temperature + 0.1 * (attempt + 1),
                                  max_tokens=180 * missing + 200, grammar=prompts.grammar_verses(missing),
                                  on_text=lambda s: emit("draft_text", {"text": head + "\n" + strip_think(s)}), **think_repair)
         eta.end()
         seen = {_plain(v) for v in verses}
+        if fakes := fake_lines(more):
+            emit("note", {"text": f"Rejected {plural(fakes, 'verse')} made of the meter's foot names (such as فعولن) instead of words."})
+            draft_prompt = prompts.draft_small
         for v in parse_poem(more)[2]:
             if _plain(v) not in seen and not copies(v, prompts.EXAMPLES.get(q.meter) if q.meter else None):
                 seen.add(_plain(v))
@@ -280,6 +335,17 @@ def compose(text: str, provider: Provider, opts: Options | None = None, on_event
         raise ProviderError("The model did not write a usable poem twice in a row. Try again, or rephrase the request.")
     verses = verses[:count]
     meter = q.meter or said_meter
+    if hasattr(provider, "draft_poem") and scan_poem(verses, meter=meter, rawi=q.rawi, form=q.form).coverage < 0.6:
+        emit("stage", {"stage": "vowels", "label": "Adding vowel marks"})
+        eta.start("vowels", len(verses))
+        try:
+            verses, bare = add_vowels(verses, provider, meter, q.rawi, q.form)
+            if bare:
+                emit("note", {"text": f"{plural(bare, 'verse')} kept without vowel marks: the model changed the words while adding them."})
+        except ProviderError as e:
+            emit("note", {"text": f"The vowel marks could not be added, so the meter check is a guess: {e}"})
+        eta.end()
+    eta.skip("vowels")
     timings["draft"] = time.time() - t0
 
     # 2. verify
@@ -299,7 +365,19 @@ def compose(text: str, provider: Provider, opts: Options | None = None, on_event
             break
         eta.start_round(len(broken))
         emit("stage", {"stage": "repair", "label": f"Repairing broken verses (round {rnd})", "verses": broken})
-        for i in broken:
+        fixes: dict[int, list[str]] = {}
+        if batch:
+            emit("repair_start", {"verse": broken[0], "verses": broken, "round": rnd, "errors": []})
+            eta.start("repair")
+            try:
+                fixes = numbered_verses(provider.generate(
+                    prompts.repair_all(q if q.meter else _with_meter(q, meter), verses, s, broken), prompts.SYSTEM), broken)
+            except ProviderError as e:                       # keep the draft rather than lose the poem
+                emit("note", {"text": f"The repairs stopped: {e}"})
+                eta.end()
+                break
+            eta.end()
+        for i in broken if not batch else []:
             before = verse_score(s, i)
             emit("repair_start", {"verse": i, "round": rnd, "errors": describe_errors(s.verses[i])})
             prompt = repair_prompt(q if q.meter else _with_meter(q, meter), verses[i], s, i)
@@ -324,6 +402,16 @@ def compose(text: str, provider: Provider, opts: Options | None = None, on_event
                 verses[i], s = best[1], best[2]
             repairs.append(entry)
             emit("repair_done", {**entry, "scan": scan_dict(s)})
+        for i in broken if batch else []:
+            before, new = verse_score(s, i), fixes.get(i)
+            entry = {"verse": i, "round": rnd, "before": list(before), "accepted": False}
+            if new:
+                ts = scan_poem(verses[:i] + [new] + verses[i + 1:], meter=meter, rawi=rawi, form=s.form)
+                if verse_score(ts, i) < before:
+                    entry.update(accepted=True, after=list(verse_score(ts, i)), old=verses[i], new=new)
+                    verses[i], s = new, ts
+            repairs.append(entry)
+            emit("repair_done", {**entry, "scan": scan_dict(s)})
     timings["repair"] = time.time() - t1
     eta.no_more_repairs()
 
@@ -335,7 +423,7 @@ def compose(text: str, provider: Provider, opts: Options | None = None, on_event
         eta.start("blind", len(verses))
         thought.begin(0)
         try:
-            for f, ok in zip(flags, blind_test(verses, provider, meter, s.form)):
+            for f, ok in zip(flags, blind_test(verses, aide, meter, s.form)):
                 f["blind"] = ok
         except ProviderError as e:
             emit("note", {"text": f"The blind re-vocalization test could not run: {e}"})
@@ -347,7 +435,10 @@ def compose(text: str, provider: Provider, opts: Options | None = None, on_event
         emit("stage", {"stage": "critic", "label": "Asking the critic"})
         eta.start("critic")
         thought.begin(0)
-        critic = run_critic(text, verses, provider)
+        try:
+            critic = run_critic(text, verses, aide)
+        except ProviderError as e:
+            emit("note", {"text": f"The critic could not answer: {e}"})
         eta.end()
         timings["critic"] = time.time() - t3
     timings["total"] = time.time() - t0
@@ -392,8 +483,32 @@ class _Thought:
 
 
 def _with_meter(q, meter):
-    from dataclasses import replace
     return replace(q, meter=meter)
+
+
+def add_vowels(verses: list[list[str]], provider: Provider, meter: str | None, rawi: str | None = None,
+               form: str | None = None, k: int = 3) -> tuple[list[list[str]], int]:
+    """Vowel marks for verses written without them; returns the verses and how many stayed bare.
+
+    Unmarked Arabic often has several correct readings, and a reader of poetry picks the one that fits the meter.
+    So the model reads the poem k times and each verse keeps its best-scanning reading. A reading that changes any
+    letter is thrown away: this step must not rewrite the poem."""
+    plain = [f"{strip_marks(a)} | {strip_marks(b)}" for a, b in verses]
+    outs = provider.samples(prompts.vocalize(plain), k, prompts.SYSTEM, temperature=0.4,
+                            max_tokens=160 * len(verses) + 100, grammar=prompts.grammar_verses(len(verses)))
+    readings: list[list[list[str]]] = [[] for _ in verses]
+    for out in outs:
+        for v in (split_verse(LINE_NOISE.sub("", l.strip())) for l in strip_think(out).splitlines()):
+            if len(v) == 2:
+                for i, old in enumerate(verses):
+                    if _plain(v) == _plain(old):
+                        readings[i].append(v)
+                        break
+    first = [r[0] if r else v for r, v in zip(readings, verses)]
+    s = scan_poem(first, meter=meter, rawi=rawi, form=form)
+    best = [min(r, key=lambda v: scan_poem([v], meter=s.meter.key, form=s.form).verses[0].cost) if r else old
+            for r, old in zip(readings, verses)]
+    return best, sum(not r for r in readings)
 
 
 def blind_test(verses: list[list[str]], provider: Provider, meter: str, form: str) -> list[bool | None]:

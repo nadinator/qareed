@@ -28,7 +28,7 @@ from rich.console import Group
 from . import __version__, config, report, ui
 from .engine import BY_KEY, METERS, scan_poem, split_verse, strip_marks
 from .pipeline.compose import Options, compose, scan_dict
-from .providers import ProviderError, available, claude_with_key, close_all, resolve
+from .providers import ProviderError, KEY_OWNER, available, close_all, resolve, with_key
 
 console = ui.console
 app = typer.Typer(add_completion=False, no_args_is_help=False, rich_markup_mode=None,
@@ -93,13 +93,14 @@ def prepare(provider) -> None:
 
 
 def pick(name: Optional[str]):
-    """resolve(), asking for an Anthropic key first if a Claude model is chosen and none is set."""
-    if (name or "").lower() in config.CLAUDE_BY_NAME and not os.environ.get("ANTHROPIC_API_KEY") and sys.stdin.isatty():
-        console.print(Text("  Claude runs on your own Anthropic API key. It is used until you quit and is not saved.", style=ui.DIM))
+    """resolve(), asking for a key first if a Claude model or Fanar is chosen and none is set."""
+    owner, env = KEY_OWNER.get((name or "").lower(), (None, ""))
+    if owner and not os.environ.get(env) and sys.stdin.isatty():
+        console.print(Text(f"  This runs on your own {owner} API key. It is used until you quit and is not saved.", style=ui.DIM))
         key = getpass.getpass("  API key (hidden as you type): ").strip()
         if key:
-            claude_with_key(name.lower(), key)          # raises if it isn't shaped like a key
-            os.environ["ANTHROPIC_API_KEY"] = key
+            with_key(name.lower(), key)          # raises if it isn't shaped like a key
+            os.environ[env] = key
     return resolve(name)
 
 
@@ -176,7 +177,7 @@ class LiveRun:
         elif kind == "eta":
             self.left = f"about {ui.duration(d['left'])} left" if d["left"] is not None else ""
         elif kind == "repair_start":
-            self.status.detail = f"verse {d['verse'] + 1}"
+            self.status.detail = f"{len(d['verses'])} verses together" if "verses" in d else f"verse {d['verse'] + 1}"
         elif kind == "repair_done":
             if d["accepted"]:
                 self.say(Text.assemble(("  ⎿ ", ui.DIM), (f"verse {d['verse'] + 1}: ", ""), ("fixed", ui.OK),
@@ -240,7 +241,7 @@ def scan_and_show(lines: list[str], meter: Optional[str] = None):
 
 @app.command("write")
 def cmd_write(request: list[str] = typer.Argument(..., help="the request, in Arabic"),
-              provider: Optional[str] = typer.Option(None, "--provider", "-p", help="auto, local (Qwen3.5-9B), qwen-27b-compact, qwen-35b-compact, qwen-27b, qwen-35b, claude, openrouter, openai, ollama, mock"),
+              provider: Optional[str] = typer.Option(None, "--provider", "-p", help="auto, local (Qwen3.5-9B), qwen-4b, qwen-27b-compact, qwen-35b-compact, qwen-27b, qwen-35b, gemini, fanar, claude, openrouter, openai, ollama, mock"),
               verses: Optional[int] = typer.Option(None, "--verses", "-n"),
               critic: Optional[bool] = typer.Option(None, "--critic/--no-critic"),
               blind: Optional[bool] = typer.Option(None, "--blind/--no-blind"),
@@ -450,7 +451,7 @@ def serve(port: int, provider_name: Optional[str], host: str = "127.0.0.1", open
 # ---------------------------------------------------------------- interactive session
 
 HELP = [("/scan", "scan verses you paste (finish with an empty line)"), ("/meters", "list the 16 meters"),
-        ("/verses N", "verses per poem"), ("/provider NAME", "switch model: local (Qwen3.5-9B), qwen-27b-compact, qwen-35b-compact, qwen-27b, qwen-35b, claude, openrouter, openai, ollama, mock"),
+        ("/verses N", "verses per poem"), ("/provider NAME", "switch model: local (Qwen3.5-9B), qwen-4b, qwen-27b-compact, qwen-35b-compact, qwen-27b, qwen-35b, gemini, fanar, claude, openrouter, openai, ollama, mock"),
         ("/critic on|off", "model critique after each poem"), ("/blind on|off", "blind re-vocalization check"),
         ("/serve", "open the web interface"), ("/open", "open the last poem's HTML report"),
         ("/doctor", "check this machine"), ("/eval", "measure the prosody engine"), ("/clear", "clear the screen"),

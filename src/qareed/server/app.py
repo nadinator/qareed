@@ -26,7 +26,7 @@ from pydantic import BaseModel, Field, SecretStr
 from .. import __version__, report
 from ..engine import BY_KEY, LETTER_NAMES, METERS, scan_poem, strip_marks
 from ..pipeline.compose import Options, compose, scan_dict
-from ..providers import ProviderError, available, claude_with_key, resolve
+from ..providers import ProviderError, KEY_OWNER, available, resolve, with_key
 from ..providers.base import Provider
 from ..providers.llamacpp import gpu_requested
 
@@ -43,7 +43,7 @@ class GenerateIn(BaseModel):
     blind: bool | None = None
     critic: bool | None = None
     think: bool = False               # models that can think first (Qwen) do so before the draft and each repair
-    # The visitor's own Anthropic key, for the Claude models. Used for this poem only: it is never cached,
+    # The visitor's own key, for the Claude models and Fanar. Used for this poem only: it is never cached,
     # logged or written to the report, and SecretStr keeps it out of printed objects.
     api_key: SecretStr | None = Field(default=None, max_length=400)
 
@@ -155,11 +155,11 @@ def create_app(provider: Provider | None = None) -> FastAPI:
         use_own = bool(own_key and chosen and chosen.get("own_key"))
         if body.provider and not use_own and not (chosen and chosen["ready"]):
             if chosen and chosen.get("own_key"):
-                raise HTTPException(400, "enter your Anthropic API key to use this model")
+                raise HTTPException(400, f"enter your {KEY_OWNER[body.provider][0]} API key to use this model")
             raise HTTPException(400, f"the model '{body.provider}' is not offered on this server")
         check_access(x_access_code)
         try:
-            p = claude_with_key(body.provider, own_key) if use_own else resolve(body.provider or default["name"])
+            p = with_key(body.provider, own_key) if use_own else resolve(body.provider or default["name"])
         except ProviderError as e:
             raise HTTPException(400, str(e))
         # poems on a shared model queue up; a visitor's own key has its own limits, so it waits for nobody
