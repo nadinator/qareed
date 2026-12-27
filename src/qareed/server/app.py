@@ -177,8 +177,19 @@ def create_app(provider: Provider | None = None) -> FastAPI:
             if kind != "done":
                 events.put((kind, d))
 
+        def requests_made() -> str:
+            """Which outside models answered this poem's requests, and how, for the log (Gemini only, for now)."""
+            parts = [x.summary(since.get(id(x), 0)) for x in {id(x): x for x in (p, getattr(p, "aide", p))}.values()
+                     if hasattr(x, "summary")]
+            return "; ".join(filter(None, parts))
+
+        since: dict[int, int] = {}
+
         def work():
             t0 = time.time()
+            for x in (p, getattr(p, "aide", p)):
+                if hasattr(x, "history"):
+                    since[id(x)] = len(x.history)
             log.info("poem requested: model %s%s%s\n          %s", p.name, " (visitor's key)" if use_own else "",
                      ", thinking" if body.think and getattr(p, "thinking", None) == "optional" else "", " ".join(body.request.split())[:200])
             try:
@@ -226,11 +237,15 @@ def create_app(provider: Provider | None = None) -> FastAPI:
                 log.info("poem done in %.0f s: %d of %d verses scan, %d of %d repairs kept%s", time.time() - t0,
                          st["verse_ok"], st["verses"], st["repairs_accepted"], st["repairs_tried"],
                          _spent_text(spent))
+                if made := requests_made():
+                    log.info("          requests: %s", made)
                 events.put(("done", r))
             except Cancelled:
                 log.info("poem stopped by the visitor after %.0f s", time.time() - t0)
             except ProviderError as e:
-                log.warning("poem failed: %s", e)
+                log.warning("poem failed after %.0f s: %s", time.time() - t0, e)
+                if made := requests_made():
+                    log.info("          requests: %s", made)
                 events.put(("error", {"message": str(e)}))
             except Exception as e:                 # report anything else to the page instead of hanging it
                 log.exception("poem failed")

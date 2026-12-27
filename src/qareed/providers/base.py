@@ -26,6 +26,7 @@ class Provider(ABC):
     needs_key = False
     thinking = None                     # None: can't think first; "optional": generate(think=N); "always": it always does
     on_token: Callable[[str], None] | None = None      # called with "think" or "text" for each piece that arrives
+    step = ""                           # the part of the poem being worked on, for logs ("draft", "repair round 1"...)
 
     def describe(self) -> str:
         return self.label

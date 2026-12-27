@@ -211,3 +211,27 @@ def test_a_busy_model_is_skipped_at_once_and_for_a_while(fast):
     p = make(api)
     assert p.generate("x") == "مرحبا" and p.generate("y") == "مرحبا"
     assert api.asked == ["best", "second", "second"] and not fast          # no waiting, no second try of the busy one
+
+
+def test_the_log_shows_each_request(caplog, monkeypatch):
+    import logging
+    monkeypatch.setattr(gem, "TICK", 0.05)                   # the heartbeat while Google is silent
+    busy = httpx.Response(503, json=[{"error": {"code": 503, "message": f"high demand {KEY}"}}])
+
+    class Slow(Api):
+        def __call__(self, req):
+            if json.loads(req.content)["model"] == "second":
+                import threading
+                threading.Event().wait(0.2)                   # time.sleep is switched off in these tests
+            return super().__call__(req)
+    api = Slow(best=[busy], second=[DRAFT, "\n".join(f"{n}) {v}" for n, v in FIX.items())])
+    p = make(api)
+    with caplog.at_level(logging.INFO, logger="qareed"):
+        r, _ = run(p, rounds=1)
+    text = caplog.text
+    assert "gemini › best · draft · request:" in text and "HTTP 503 after" in text and "busy, skipped for 15 min" in text
+    assert "gemini › second · draft · first text after" in text and "gemini › second · draft · done in" in text
+    assert "gemini › best · repair round 1 · skipped: busy at Google" in text
+    assert "gemini › second · repair round 1 · done in" in text and "still waiting" in text
+    assert KEY not in text
+    assert p.summary() == "best: 1 busy; second: 2 ok"

@@ -93,6 +93,8 @@ QAREED_OWN_DIR=/models                     # where the container sees deploy/mod
 
 To update the site: `git pull`, then `sudo docker compose -f deploy/docker-compose.yml up -d --build`.
 
+To watch what the site is doing: `sudo docker compose -f deploy/docker-compose.yml logs -f qareed`. Each Gemini request has its own lines: the step it is for (draft, repair round, blind test, critic), the model, the prompt size, a line a minute while Google sends nothing (the model is thinking), when the first text arrived, how long it took, and what went wrong (busy, rate limit, daily limit, timeout) and which model was tried next. Each poem ends with a summary of the requests it made. Keys are never logged. `QAREED_LOG=debug` in `deploy/.env` also logs the start of each answer.
+
 ### Choosing the model
 
 | Provider | When it is used | Setup |

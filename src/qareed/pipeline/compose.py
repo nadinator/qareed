@@ -264,6 +264,9 @@ def compose(text: str, provider: Provider, opts: Options | None = None, on_event
     eta.plan()
     thought = _Thought(emit, eta)
     provider.on_token = thought
+    def step(name: str) -> None:                       # tells the providers what each request is for, for the logs
+        provider.step = aide.step = name
+
     for p in {id(x): x for x in (provider, aide)}.values():
         if hasattr(p, "on_note"):
             p.on_note = lambda t: emit("note", {"text": t})
@@ -286,6 +289,7 @@ def compose(text: str, provider: Provider, opts: Options | None = None, on_event
     for attempt in range(2):
         shown = example and attempt == 0 and not poet                   # a model that copied the example doesn't see it again
         eta.start("draft")
+        step("draft")
         thought.begin(td)
         if writer:
             draft_text = writer(q, count)
@@ -323,6 +327,7 @@ def compose(text: str, provider: Provider, opts: Options | None = None, on_event
         head = "\n".join(([f"العنوان: {title}"] if title else []) + so_far)
         ask = prompts.continue_poem(draft_prompt(q, missing, example=False, style=opts.style), so_far, missing)
         eta.start("draft", missing)
+        step(f"more verses ({missing})")
         thought.begin(tr)
         rhyme = scan_poem(verses, meter=q.meter, form=q.form).rhyme if poet else None       # new verses should rhyme with these
         if writer:
@@ -349,6 +354,7 @@ def compose(text: str, provider: Provider, opts: Options | None = None, on_event
     if hasattr(provider, "draft_poem") and scan_poem(verses, meter=meter, rawi=q.rawi, form=q.form).coverage < 0.6:
         emit("stage", {"stage": "vowels", "label": "Adding vowel marks"})
         eta.start("vowels", len(verses))
+        step("vowel marks")
         try:
             verses, bare = add_vowels(verses, provider, meter, q.rawi, q.form)
             if bare:
@@ -380,6 +386,7 @@ def compose(text: str, provider: Provider, opts: Options | None = None, on_event
         if batch:
             emit("repair_start", {"verse": broken[0], "verses": broken, "round": rnd, "errors": []})
             eta.start("repair")
+            step(f"repair round {rnd}")
             try:
                 fixes = numbered_verses(provider.generate(
                     prompts.repair_all(q if q.meter else _with_meter(q, meter), verses, s, broken), prompts.SYSTEM), broken)
@@ -394,6 +401,7 @@ def compose(text: str, provider: Provider, opts: Options | None = None, on_event
             prompt = repair_prompt(q if q.meter else _with_meter(q, meter), verses[i], s, i)
             best = None
             eta.start("repair")
+            step(f"repair round {rnd}")
             thought.begin(tr * k)
             if resample:
                 candidates = resample(q if q.meter else _with_meter(q, meter), verses, i, k, s.rhyme.rawi if s.rhyme else None)
@@ -435,6 +443,7 @@ def compose(text: str, provider: Provider, opts: Options | None = None, on_event
         t2 = time.time()
         emit("stage", {"stage": "blind", "label": "Blind re-vocalization test"})
         eta.start("blind", len(verses))
+        step("blind test")
         thought.begin(0)
         try:
             for f, ok in zip(flags, blind_test(verses, aide, meter, s.form)):
@@ -448,6 +457,7 @@ def compose(text: str, provider: Provider, opts: Options | None = None, on_event
         t3 = time.time()
         emit("stage", {"stage": "critic", "label": "Asking the critic"})
         eta.start("critic")
+        step("critic")
         thought.begin(0)
         try:
             critic = run_critic(text, verses, aide)

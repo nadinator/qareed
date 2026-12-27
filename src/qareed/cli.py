@@ -444,6 +444,8 @@ def serve(port: int, provider_name: Optional[str], host: str = "127.0.0.1", open
             pass
     import logging
     logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(message)s", datefmt="%H:%M:%S", force=True)
+    if os.environ.get("QAREED_LOG", "").lower() == "debug":     # Qareed's own details only, not every library's
+        logging.getLogger("qareed").setLevel(logging.DEBUG)
     if sys.stderr.isatty():                      # a log file or `docker logs` keeps the text as it is
         for h in logging.getLogger().handlers:
             plain = h.format
