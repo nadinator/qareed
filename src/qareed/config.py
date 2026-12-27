@@ -142,8 +142,10 @@ def _list(env: str, default: str) -> list[str]:
 
 
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
-GEMINI_MODELS = _list("QAREED_GEMINI_MODELS", "gemini-4-hydrogen,gemini-3.8-flash,gemini-3.7-flash")   # best first, from Google's model list
-GEMINI_AIDES = _list("QAREED_GEMINI_AIDES", "gemini-3.6-flash,gemini-3.5-flash")                       # blind test and critic
+# In order of use. On 27 Dec 2026, from the server: 3.8 Flash answered in 9 s, 3.7 Flash in 76 s, 3.5 Flash in 23 s;
+# 4 Hydrogen and 3.6 Flash answered "high demand" (503), Hydrogen only after two minutes.
+GEMINI_MODELS = _list("QAREED_GEMINI_MODELS", "gemini-3.8-flash,gemini-3.7-flash,gemini-4-hydrogen")
+GEMINI_AIDES = _list("QAREED_GEMINI_AIDES", "gemini-3.5-flash,gemini-3.6-flash")                       # blind test and critic
 FANAR_BASE_URL = os.environ.get("FANAR_BASE_URL", "https://api.fanar.qa/v1")
 FANAR_POET = os.environ.get("QAREED_FANAR_POET", "Fanar-Diwan")            # writes the verses
 FANAR_MODEL = os.environ.get("QAREED_FANAR_MODEL", "Fanar-C-2-27B")        # vowel marks, repairs, blind test, critic

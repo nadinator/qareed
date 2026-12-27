@@ -24,6 +24,7 @@ TITLES = {"gemini-4-hydrogen": "Gemini 4 Hydrogen", "gemini-3.8-flash": "Gemini 
           "gemini-3.6-flash": "Gemini 3.6 Flash", "gemini-3.5-flash": "Gemini 3.5 Flash"}
 BUSY = {500, 502, 503, 504}
 REST = 3600                  # seconds before a model that ran out is tried again
+BUSY_REST = 900              # seconds before a model Google called overloaded is tried again
 
 
 def title(model: str) -> str:
@@ -63,7 +64,7 @@ class Gemini(Provider):
         why = []
         for model in self.models:
             if self._resting.get(model, 0) > time.time():
-                why.append(f"{title(model)}: no requests left today")
+                why.append(f"{title(model)}: skipped for now (no requests left, or busy)")
                 continue
             try:
                 text = self._ask(model, body, on_text)
@@ -105,11 +106,9 @@ class Gemini(Provider):
                     time.sleep(wait)
                     continue
                 raise _NextModel("too many requests a minute")
-            if status in BUSY:
-                if attempt < 2:
-                    time.sleep(5 * (attempt + 1))
-                    continue
-                raise _NextModel("Google's servers are busy")
+            if status in BUSY:                  # overloaded at Google: can take minutes to say so, so don't wait again
+                self._resting[model] = time.time() + BUSY_REST
+                raise _NextModel("busy at Google right now")
             if status == 404:
                 raise _NextModel("not available to this key")
             if "API key not valid" in raw or "API_KEY_INVALID" in raw or "invalid Authorization" in raw or status == 401:

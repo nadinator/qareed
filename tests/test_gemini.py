@@ -166,7 +166,7 @@ def test_menu_key_and_auto_choice(monkeypatch):
     with pytest.raises(ProviderError, match="Gemini API key"):
         providers.with_key("gemini", "two words")
     p = providers.with_key("gemini", KEY)
-    assert p.models[0] == "gemini-4-hydrogen" and p.effort == "medium" and p.aide is not p and KEY not in p.describe() + repr(p)
+    assert p.models[0] == "gemini-3.8-flash" and p.effort == "medium" and p.aide is not p and KEY not in p.describe() + repr(p)
     monkeypatch.setenv("GEMINI_API_KEY", KEY)
     assert providers.resolve(None).name == "gemini"
 
@@ -202,3 +202,12 @@ def test_thinking_is_bounded():
     api = Api(best=["مرحبا"])
     make(api).generate("x")
     assert api.bodies[0]["reasoning_effort"] == "medium" and api.bodies[0]["max_tokens"] == 16000
+
+
+def test_a_busy_model_is_skipped_at_once_and_for_a_while(fast):
+    busy = httpx.Response(503, json=[{"error": {"code": 503, "status": "UNAVAILABLE",
+                                                "message": "This model is currently experiencing high demand."}}])
+    api = Api(best=[busy], second=["مرحبا"])
+    p = make(api)
+    assert p.generate("x") == "مرحبا" and p.generate("y") == "مرحبا"
+    assert api.asked == ["best", "second", "second"] and not fast          # no waiting, no second try of the busy one
