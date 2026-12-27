@@ -86,7 +86,7 @@ The default model is Google Gemini, on the free tier of the key in `deploy/.env`
 ```sh
 GEMINI_API_KEY=...
 QAREED_PROVIDER=gemini                     # the default model
-QAREED_MENU=gemini,own,claude,fanar        # the models offered, in menu order
+QAREED_MENU=gemini,own,fanar,claude        # the models offered, in menu order
 QAREED_PRELOAD=own                         # load the own model at start, so the first poem doesn't wait
 QAREED_OWN_DIR=/models                     # where the container sees deploy/models
 ```

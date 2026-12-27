@@ -239,14 +239,14 @@ function localHints() {
   $("exNote").textContent = local ? "Small models sometimes copy it; copied verses are dropped." : "";
   $("blindNote").textContent = local ? "Adds a minute or more with a model on this machine." : "";
   $("criticNote").textContent = local ? "Adds a minute or more with a model on this machine." : "";
-  $("optEx").checked = true; $("optBlind").checked = true; $("optCritic").checked = !local;
+  $("optEx").checked = true; $("optBlind").checked = false; $("optCritic").checked = false;   // only the first two boxes start ticked
   const own = !!(p && p.api === "own");                 // writes from the request alone: no example, blind test or critic
   ["optEx", "optBlind", "optCritic"].forEach(id => { $(id).disabled = own; if (own) $(id).checked = false; });
   if (own) { $("exNote").textContent = ""; $("blindNote").textContent = $("criticNote").textContent = "Needs a model that follows instructions; not available with this one."; }
   $("optRounds").value = "2";
   const th = p && p.thinking;
   $("thinkRow").hidden = !th;
-  $("optThink").checked = th === "always" || !!(p && p.think_default); $("optThink").disabled = th === "always";
+  $("optThink").checked = !!th; $("optThink").disabled = th === "always";
   $("thinkNote").textContent = th === "always" ? "This model always does." : local
     ? (/4B/.test(p.label) ? "Recommended for this small model. " : "") + "The model works through the meter before the draft and before each repair. Several times slower, even with a GPU." : p && p.api === "fanar" ? "Before each repair only: Fanar-Diwan itself doesn't think. Slower." : "The model works through the meter before the draft and before each repair. Slower, and costs more.";
 }

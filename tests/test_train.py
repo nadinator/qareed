@@ -243,9 +243,15 @@ def test_the_server_menu(monkeypatch, tmp_path):
     f.write_bytes(b"GGUF")
     monkeypatch.setenv("QAREED_OWN_DIR", str(tmp_path))
     monkeypatch.setenv("GEMINI_API_KEY", "AIzaTEST12345")
-    monkeypatch.setenv("QAREED_MENU", "gemini,own,claude,fanar")
+    monkeypatch.setenv("QAREED_MENU", "gemini,own,fanar,claude")
     names = [a["name"] for a in providers.available()]
-    assert names[:2] == ["gemini", "own"] and "fanar" in names and any(n.startswith("claude") for n in names)
+    assert names[:3] == ["gemini", "own", "fanar"] and names[3].startswith("claude")
+    assert not next(a for a in providers.available() if a["name"] == "claude")["ready"]      # no real Anthropic key
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-...")                                   # a placeholder
+    assert not next(a for a in providers.available() if a["name"] == "claude")["ready"]
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api03-" + "x" * 40)
+    assert next(a for a in providers.available() if a["name"] == "claude")["ready"]
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
     assert not any(n.startswith("qwen") or n == "local" for n in names)
     own = next(a for a in providers.available() if a["name"] == "own")
     assert own["label"] == "Qareed's own model (Qwen3-1.7B fine-tuned)" and own["api"] == "own"

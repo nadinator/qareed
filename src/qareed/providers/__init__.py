@@ -35,8 +35,14 @@ def local_models() -> list[config.LocalModel]:
     return chosen or [m for m in config.LOCAL_MODELS if m.menu or m is default]
 
 
+def server_claude_key() -> bool:
+    """The server has a real Anthropic key of its own. An empty or placeholder value doesn't count, so visitors are
+    asked for their own key instead of meeting a rejected request."""
+    return bool(KEY_SHAPE.fullmatch(os.environ.get("ANTHROPIC_API_KEY", "").strip()))
+
+
 def menu() -> list[str] | None:
-    """QAREED_MENU: the models a server offers, in menu order (e.g. "gemini,own,claude,fanar"). Unset: all."""
+    """QAREED_MENU: the models a server offers, in menu order (e.g. "gemini,own,fanar,claude"). Unset: all."""
     names = [n.strip().lower() for n in os.environ.get("QAREED_MENU", "").split(",") if n.strip()]
     return names or None
 
@@ -89,7 +95,7 @@ def _available() -> list[dict]:
                 "note": "Qatar's Arabic poetry model; set FANAR_API_KEY to enable", "api": "fanar", "thinking": "optional",
                 "own_key": True})
     for cm in config.CLAUDE_MODELS:
-        out.append({"name": cm.name, "label": f"{cm.title} (Anthropic API)", "ready": bool(os.environ.get("ANTHROPIC_API_KEY")),
+        out.append({"name": cm.name, "label": f"{cm.title} (Anthropic API)", "ready": server_claude_key(),
                     "note": f"{cm.note}; set ANTHROPIC_API_KEY to enable", "api": "anthropic", "thinking": "always",
                     "own_key": True})          # the web page can run it with a key the visitor types in
     out.append({"name": "openai", "label": f"OpenAI-compatible ({os.environ.get('OPENAI_BASE_URL', 'api.openai.com')})",
@@ -141,7 +147,7 @@ def with_key(name: str, key: str) -> Provider:
 def resolve(name: str | None = None) -> Provider:
     name = (name or os.environ.get("QAREED_PROVIDER") or "auto").lower()
     if name == "auto":
-        if os.environ.get("ANTHROPIC_API_KEY"):
+        if server_claude_key():
             name = "claude"
         elif os.environ.get("OPENAI_API_KEY"):
             name = "openai"

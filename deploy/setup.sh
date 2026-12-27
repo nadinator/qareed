@@ -29,7 +29,7 @@ if [ ! -f "$ENV" ]; then
 DOMAIN=$DOMAIN
 GEMINI_API_KEY=$GEMINI
 QAREED_PROVIDER=gemini
-QAREED_MENU=gemini,own,claude,fanar
+QAREED_MENU=gemini,own,fanar,claude
 QAREED_PRELOAD=own
 QAREED_OWN_DIR=/models
 QAREED_ACCESS_CODE=$CODE

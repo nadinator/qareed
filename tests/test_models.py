@@ -192,7 +192,7 @@ def test_claude_retries_when_overloaded(monkeypatch):
 
 def test_three_claude_models_offered(monkeypatch):
     from qareed import providers
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test-0123456789")
     providers._cache.clear()
     names = {p["name"]: p for p in providers.available()}
     assert {"claude", "claude-opus", "claude-haiku"} <= set(names) and names["claude-opus"]["ready"]
