@@ -17,9 +17,11 @@ import httpx
 
 from .base import Provider, ProviderError, strip_think
 
-MAX_TOKENS = 40000           # Gemini thinks before it answers and the thinking counts; the poem is a few hundred
-TITLES = {"gemini-helium": "Gemini Helium", "gemini-4-hydrogen": "Gemini 4 Hydrogen", "gemini-3.8-flash": "Gemini 3.8 Flash",
-          "gemini-3.6-flash": "Gemini 3.6 Flash", "gemini-3.5-flash-lite": "Gemini 3.5 Flash-Lite"}
+MAX_TOKENS = 16000           # Gemini thinks before it answers and the thinking counts; the poem is a few hundred
+EFFORT = "medium"            # how long it thinks; "high" can run for many minutes without sending anything
+WAIT = 240                   # seconds of silence before giving up on a model and trying the next
+TITLES = {"gemini-4-hydrogen": "Gemini 4 Hydrogen", "gemini-3.8-flash": "Gemini 3.8 Flash", "gemini-3.7-flash": "Gemini 3.7 Flash",
+          "gemini-3.6-flash": "Gemini 3.6 Flash", "gemini-3.5-flash": "Gemini 3.5 Flash"}
 BUSY = {500, 502, 503, 504}
 REST = 3600                  # seconds before a model that ran out is tried again
 
@@ -40,7 +42,7 @@ class Gemini(Provider):
 
     def __init__(self, api_key: str, base_url: str, models: list[str], aides: list[str] | None = None,
                  effort: str | None = None, transport: httpx.BaseTransport | None = None):
-        self.api_key, self.base_url, self.models, self.effort = api_key, base_url.rstrip("/"), models, effort
+        self.api_key, self.base_url, self.models, self.effort = api_key, base_url.rstrip("/"), models, effort or EFFORT
         self.transport = transport                     # tests pass a mock transport
         self.model = models[0]                         # the one that answered last
         self.on_note: Callable[[str], None] | None = None
@@ -80,14 +82,17 @@ class Gemini(Provider):
             with self._lock:
                 self.calls += 1
             try:
-                with httpx.Client(timeout=httpx.Timeout(30, read=600), transport=self.transport) as c:
+                with httpx.Client(timeout=httpx.Timeout(30, read=WAIT), transport=self.transport) as c:
                     with c.stream("POST", self.base_url + "/chat/completions", json={"model": model, **body},
                                   headers={"Authorization": f"Bearer {self.api_key}"}) as r:
                         if r.status_code == 200:
                             return self._read(r, on_text)
                         status, raw = r.status_code, r.read().decode(errors="replace")
+            except httpx.ReadTimeout:                      # connected, but silent: thinking too long, or stuck
+                raise _NextModel(f"no answer within {WAIT // 60} minutes") from None
             except httpx.HTTPError as e:
-                raise ProviderError(f"Could not reach the Gemini API: {type(e).__name__}") from None
+                raise ProviderError(f"Could not reach the Gemini API from this machine ({type(e).__name__}). "
+                                    "Check its internet connection.") from None
             detail = self._detail(raw)
             if status == 429:
                 if "PerDay" in raw or re.search(r"limit:\s*0\b", raw):
@@ -107,7 +112,7 @@ class Gemini(Provider):
                 raise _NextModel("Google's servers are busy")
             if status == 404:
                 raise _NextModel("not available to this key")
-            if "API key not valid" in raw or "API_KEY_INVALID" in raw or status == 401:
+            if "API key not valid" in raw or "API_KEY_INVALID" in raw or "invalid Authorization" in raw or status == 401:
                 raise ProviderError("Google rejected the API key. Check that it was copied in full from Google AI Studio.")
             raise ProviderError(f"Gemini API answered HTTP {status}: {detail}")
         raise _NextModel("no answer")

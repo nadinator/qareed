@@ -88,7 +88,7 @@ def test_a_round_repairs_every_broken_verse_in_one_request():
     assert all(f"البيت {n}:" in ask for n in FIX) and "البيت 1:" not in ask and "البيت 4:" not in ask
     assert [d["verses"] for k, d in ev if k == "repair_start"] == [[1, 2, 4, 5]]
     assert sum(k == "repair_done" and d["accepted"] for k, d in ev) == 4
-    assert "temperature" not in api.bodies[0] and api.bodies[0]["max_tokens"] >= 16000
+    assert "temperature" not in api.bodies[0] and api.bodies[0]["max_tokens"] >= 16000 and api.bodies[0]["reasoning_effort"] == "medium"
     assert api.auth == {f"Bearer {KEY}"}
 
 
@@ -166,7 +166,7 @@ def test_menu_key_and_auto_choice(monkeypatch):
     with pytest.raises(ProviderError, match="Gemini API key"):
         providers.with_key("gemini", "two words")
     p = providers.with_key("gemini", KEY)
-    assert p.models[0] == "gemini-helium" and p.aide is not p and KEY not in p.describe() + repr(p)
+    assert p.models[0] == "gemini-4-hydrogen" and p.effort == "medium" and p.aide is not p and KEY not in p.describe() + repr(p)
     monkeypatch.setenv("GEMINI_API_KEY", KEY)
     assert providers.resolve(None).name == "gemini"
 
@@ -178,3 +178,27 @@ def test_time_estimate_counts_one_repair_request_a_round():
     assert e.queue == 1 and e.left() == pytest.approx(2 * one)          # this round and the next, whatever the number of verses
     e.start("repair"); e.end()
     assert e.queue == 0
+
+
+def test_a_model_that_stays_silent_is_skipped():
+    def api(req):
+        if json.loads(req.content)["model"] == "best":
+            raise httpx.ReadTimeout("silent", request=req)
+        return sse("مرحبا")
+    p = make(api)
+    notes = []
+    p.on_note = notes.append
+    assert p.generate("x") == "مرحبا" and p.model == "second" and "no answer within 4 minutes" in notes[0]
+
+
+def test_no_connection_at_all_says_so():
+    def api(req):
+        raise httpx.ConnectTimeout("no route", request=req)
+    with pytest.raises(ProviderError, match="internet connection"):
+        make(api).generate("x")
+
+
+def test_thinking_is_bounded():
+    api = Api(best=["مرحبا"])
+    make(api).generate("x")
+    assert api.bodies[0]["reasoning_effort"] == "medium" and api.bodies[0]["max_tokens"] == 16000
