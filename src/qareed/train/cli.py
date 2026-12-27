@@ -153,6 +153,14 @@ def cmd_eval(model: Optional[Path] = typer.Option(None, help="GGUF to test (defa
     say(f"report: {out / 'report.md'}")
 
 
+@app.command("card")
+@friendly
+def cmd_card(name: str = typer.Option("main"), gpu: Optional[str] = typer.Option(None, help="GPU name to show")):
+    """Write the numbers for the website's "Qareed's own model" section from the training folder."""
+    from .card import write
+    say(f"saved {write(work_dir(), name, gpu)}")
+
+
 @app.command("pilot")
 @friendly
 def cmd_pilot(limit: int = typer.Option(3000), n: int = typer.Option(24), prepare_limit: Optional[int] = typer.Option(None)):

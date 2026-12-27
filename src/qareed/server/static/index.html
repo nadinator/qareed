@@ -97,7 +97,7 @@
     <p>Language models know Arabic poetry but count syllables badly, so a draft usually breaks the meter in a few places. Qareed keeps the model for meaning and wording, and puts a deterministic ʿarūḍ (<span lang="ar">عَرُوض</span>) engine in charge of form. Every half-verse is scanned into feet, broken feet go back to the model with the exact expected pattern, and a rewrite is kept only if it scans better.</p>
     <div class="pipe">
       <div><b>1 · Parse</b>Meter, rhyme letter, verse count and topic, from the Arabic request (English also works).</div>
-      <div><b>2 · Draft</b>The model writes a fully vocalized poem from a meter spec. On this server a grammar forces the answer into one verse per line, two halves per verse.</div>
+      <div><b>2 · Draft</b>The model writes a fully vocalized poem from a meter spec, one verse per line, two halves per verse.</div>
       <div class="k"><b>3 · Scan</b>Rule engine: arudi writing, then a voweled/silent sequence aligned against 16 meters and their licensed variations.</div>
       <div><b>4 · Repair</b>Broken verses go back with a foot-level diagnosis; several rewrites each, and the engine keeps the best.</div>
       <div class="k"><b>5 · Verify</b>Rhyme analysis, blind re-vocalization, corpus-overlap filter, optional AI critic.</div>

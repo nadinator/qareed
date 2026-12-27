@@ -8,11 +8,10 @@ services:
     command: ["serve", "--host", "0.0.0.0", "--port", "8765", "--no-open"]
     restart: unless-stopped
     env_file: .env
-    environment:
-      - QAREED_PRELOAD=${QAREED_PRELOAD:-local}     # local = Qwen3.5-9B; set in deploy/.env, e.g. qwen-35b
     volumes:
       - qareed-cache:/cache
       - qareed-results:/results
+      - ./models:/models:ro          # Qareed's own model: put the .gguf file from training/models in deploy/models
   caddy:
     image: caddy:2
     restart: unless-stopped

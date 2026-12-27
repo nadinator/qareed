@@ -5,3 +5,4 @@ results/2*
 deploy/.env
 training/
 .venv-train/
+deploy/models/

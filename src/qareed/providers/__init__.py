@@ -35,7 +35,24 @@ def local_models() -> list[config.LocalModel]:
     return chosen or [m for m in config.LOCAL_MODELS if m.menu or m is default]
 
 
+def menu() -> list[str] | None:
+    """QAREED_MENU: the models a server offers, in menu order (e.g. "gemini,own,claude,fanar"). Unset: all."""
+    names = [n.strip().lower() for n in os.environ.get("QAREED_MENU", "").split(",") if n.strip()]
+    return names or None
+
+
 def available() -> list[dict]:
+    """What this server offers, for menus and `qareed doctor`: everything usable here, or the QAREED_MENU list."""
+    out = _available()
+    wanted = menu()
+    if not wanted:
+        return out
+    rank = {n: i for i, n in enumerate(wanted)}
+    keep = [a for a in out if a["name"] in rank or any(a["name"].startswith(n + "-") for n in rank if n == "claude")]
+    return sorted(keep, key=lambda a: rank.get(a["name"], rank.get("claude", 99) + 0.5))
+
+
+def _available() -> list[dict]:
     """What this machine can use right now, for menus and `qareed doctor`."""
     from .llamacpp import model_cached
     mem = config.memory_gb()
@@ -55,10 +72,12 @@ def available() -> list[dict]:
                     "download_gb": m.download_gb})
     from ..train.fmt import latest_model
     own = latest_model()
-    out.append({"name": "own", "label": "Qareed's own model" + (f" ({own.stem})" if own else " (not trained yet)"),
+    m = re.search(r"qwen[\d.]*-[\d.]+b", own.stem, re.I) if own else None
+    out.append({"name": "own", "label": "Qareed's own model" + (f" ({m[0].replace('qwen', 'Qwen').replace('b', 'B')} fine-tuned)"
+                                                               if m else f" ({own.stem})" if own else " (not trained yet)"),
                 "ready": bool(own and platform_suffix()), "local": True, "downloaded": True, "download_gb": 0,
                 "note": "a small open model fine-tuned on classical poetry" if own else "train it with train.ps1 or train.sh",
-                "thinking": None})
+                "thinking": None, "api": "own"})
     for name, model in config.OPENROUTER_MODELS.items():
         out.append({"name": name, "label": f"{_openrouter_title(model)} via OpenRouter",
                     "ready": bool(os.environ.get("OPENROUTER_API_KEY")), "note": "set OPENROUTER_API_KEY to enable",

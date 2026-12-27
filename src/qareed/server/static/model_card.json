@@ -1,0 +1,12 @@
+{
+ "base": "Qwen/Qwen3-1.7B", "rank": 32, "alpha": 64, "epochs": 2.0,
+ "updates": 569, "hours": 2.93, "verse_tokens": 7181020,
+ "val_loss": [1.741, 1.533], "first_save_minutes": 20,
+ "gpu": "NVIDIA GeForce RTX 4070 Laptop GPU (8 GB)",
+ "data": {"poems": 254630, "threshold": 0.6, "poems_scanned": 9722, "verses_scanned": 101774, "verses_that_scan": 69429,
+          "train_pieces": 15655, "train_verses": 59715, "test_pieces": 187},
+ "eval": {"k": 8, "requests": 54, "held_out": 48, "benchmark": 6, "rows": [
+  {"name": "base", "on_meter": 0.0, "halves_on_meter": 0.0, "broken_units_per_verse": 14.45, "on_meter_and_rhyme": 0.0, "poems_all_correct": 0, "copied_hemistichs": 0, "seconds_per_poem": 1.5},
+  {"name": "trained", "on_meter": 0.0, "halves_on_meter": 0.02, "broken_units_per_verse": 4.76, "on_meter_and_rhyme": 0.0, "poems_all_correct": 0, "copied_hemistichs": 0, "seconds_per_poem": 2.4},
+  {"name": "trained + checker", "on_meter": 0.04, "halves_on_meter": 0.18, "broken_units_per_verse": 2.4, "on_meter_and_rhyme": 0.02, "poems_all_correct": 0, "copied_hemistichs": 0, "seconds_per_poem": 7.6}]}
+}

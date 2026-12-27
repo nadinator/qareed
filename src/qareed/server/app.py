@@ -4,7 +4,8 @@ the page in static/ only sends requests and draws the answers.
 Settings for a public deployment (environment variables):
   QAREED_ACCESS_CODE   if set, generating a poem needs this code (the page takes it from ?code= in the link)
   QAREED_MAX_PER_HOUR  cap on poems per hour across all visitors (default: no cap)
-  QAREED_PRELOAD       comma-separated providers to get ready at startup, e.g. "local"
+  QAREED_PRELOAD       comma-separated providers to get ready at startup, e.g. "own"
+  QAREED_MENU          the models offered, in menu order, e.g. "gemini,own,claude,fanar" (default: all usable)
 """
 from __future__ import annotations
 

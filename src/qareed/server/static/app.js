@@ -240,6 +240,9 @@ function localHints() {
   $("blindNote").textContent = local ? "Adds a minute or more with a model on this machine." : "";
   $("criticNote").textContent = local ? "Adds a minute or more with a model on this machine." : "";
   $("optEx").checked = true; $("optBlind").checked = true; $("optCritic").checked = !local;
+  const own = !!(p && p.api === "own");                 // writes from the request alone: no example, blind test or critic
+  ["optEx", "optBlind", "optCritic"].forEach(id => { $(id).disabled = own; if (own) $(id).checked = false; });
+  if (own) { $("exNote").textContent = ""; $("blindNote").textContent = $("criticNote").textContent = "Needs a model that follows instructions; not available with this one."; }
   $("optRounds").value = "2";
   const th = p && p.thinking;
   $("thinkRow").hidden = !th;
@@ -265,7 +268,9 @@ const chosen = () => state.providers.find(x => x.name === $("optProvider").value
 const keyId = p => "qareed." + p.api;
 const loadKey = p => { try { return sessionStorage.getItem(keyId(p)) || ""; } catch (e) { return ""; } };
 const saveKey = (p, k) => { try { if (k) sessionStorage.setItem(keyId(p), k); else sessionStorage.removeItem(keyId(p)); } catch (e) { /* not remembered */ } };
-const needsKey = p => !!(p && p.own_key && !p.ready);
+// A model the server's own key runs, until that key's free daily requests run out: then the visitor's key.
+const spent = new Set();
+const needsKey = p => !!(p && p.own_key && (!p.ready || spent.has(p.name)));
 function keyError(msg) { $("keyErr").textContent = msg || ""; $("keyErr").hidden = !msg; if (msg) $("apiKey").focus(); }
 function keyBox() {
   const p = chosen(), need = needsKey(p);
@@ -380,6 +385,11 @@ $("composeForm").addEventListener("submit", async e => {
         const li = document.createElement("li"); li.className = "done"; li.innerHTML = `<span>Finished</span><span class="t">${secs(d.timings.total)}</span>`; steps.appendChild(li);
         const h = store.get("qareed.poems.v2", []); h.unshift({ at: Date.now(), request: body.request, title: d.title, verses: d.verses }); store.set("qareed.poems.v2", h.slice(0, 20));
       } else if (ev === "error") {
+        const p = chosen();
+        if (p && p.api === "gemini" && p.ready && !body.api_key && /No Gemini model could answer/.test(d.message)) {
+          spent.add(p.name); keyBox();
+          throw new Error("This server's free Gemini requests for today are used up. You can paste your own free Gemini key in the box on the left and press Compose again.");
+        }
         throw new Error(d.message);
       }
     }, state.abort.signal);
@@ -436,9 +446,10 @@ function renderMethod(d) {
     ${scoreHTML("False acceptance", (full.fa * 100).toFixed(1) + "%", "scans as another meter")}
     ${scoreHTML("Gold verses and meter keys", `${d.gold.pass}/${d.gold.total}`, "16 al-Ḥillī keys and 20 classical verses")}
   </div>
-  <h3>The model on this server</h3>
-  <p>The site's default model is Qwen3.5-9B, an open model that runs on this machine with llama.cpp, so nothing is sent to an outside AI service. One fully vocalized verse is about 60 tokens, and a four-verse poem with repairs is about 1,500, so the time per poem depends on the processor: a minute or two on a recent laptop, several minutes on a small server. A grammar makes the model answer in the exact verse format, with no explanations. Verses made of foot names, loops on one word ("أَنَا أَنَا أَنَا") and copies of the example verse are discarded, and the model is asked for replacements until the poem has the number of verses requested. Repairs sample two candidates per broken verse, for two rounds, and the critic is off unless you tick it. With “Let it think before writing”, the model first works through the meter in private, up to about 4,000 tokens before the draft and 2,000 before each repair, and then writes one considered rewrite per broken verse instead of two quick ones. It takes several times longer. The time estimate comes from how fast the model is writing and from earlier poems with the same model on this machine.</p>
-  <p>Qwen3.5-4B (2.7 GB) is there for quick tests: its verses are poor when it writes straight away, so in GPU mode it thinks first unless you untick that. The menu also offers bigger open Qwen models when the machine has the memory for them: Qwen3.8-27B (24 GB) and Qwen3.6-35B-A3B (32 GB), and a compact version of each, squeezed to 2 or 3 bits per weight, for machines with 18 GB. The 35B model is a mixture of experts that uses about 3B of its parameters for each token, so it runs much faster than its size suggests; the 27B model uses all of them and is slow without a GPU. Each is downloaded the first time it is chosen, and only one is loaded at a time. A model through an API (Claude, OpenRouter, OpenAI or Ollama) also works. Google Gemini works with a free key: it repairs all broken verses of a round in one request, because the free tier allows few requests a day. Fanar-Diwan, the classical-poetry model of the Qatar Computing Research Institute (QCRI), is available with a Fanar API key. It writes the verses from the request, Fanar-C-2-27B vocalizes them if needed (three readings, keeping the one that scans best and never changing a letter) and does the repairs, and the same meter check applies. The menu also offers Claude Opus 5.5, Sonnet 5.5 and Haiku 5.5, which run on your own Anthropic API key unless the server has one. In testing, Qwen3.5-9B rarely kept the meter, while verses written by Claude Opus 5.5 scanned.</p>
+  <h3>The models on this server</h3>
+  <p>The default model is Google Gemini, through Google's free API tier. It thinks before it writes, so a poem takes a minute or two. The free tier allows few requests a day, so a poem uses one request for the draft and one per repair round, in which all broken verses are rewritten together; the blind test and the critic go to a lighter Gemini model. When one model has no requests left, the next is used, and when the server's free requests for the day are gone, the page asks for the visitor's own free key.</p>
+  <p>Qareed's own model, described below, runs on this server with llama.cpp. Claude (Anthropic) and Fanar-Diwan, the classical-poetry model of the Qatar Computing Research Institute (QCRI), run on the visitor's own API key, which the page sends with the request and never stores. With Fanar, Fanar-Diwan writes the verses, and Fanar-C-2-27B adds vowel marks when they are missing (three readings, keeping the one that scans best and never changing a letter) and rewrites verses that break the meter. The same meter check applies to every model. Open Qwen models (Qwen3.5-9B and larger) can also run on a local machine with the code; in testing, Qwen3.5-9B rarely kept the meter.</p>
+  <div id="ownModel"></div>
   <h3>The prosody engine</h3>
   <p>It rewrites each half-verse in arudi writing, where what is pronounced is written: shadda doubles a letter, tanwīn adds a nūn, the connecting hamza (hamzat al-waṣl, ${ar("همزة الوصل")}) drops inside a line, the sun-letter lām assimilates, hidden long vowels are restored, the silent alif after the plural wāw is removed, and the last vowel of the verse is lengthened (ishbāʿ, ${ar("إشباع")}). Under each verse, every foot shows the part of the verse it covers. Feet cut across words, so a word split between two feet is marked with ـ, and a doubled letter or a long vowel that sounds on both sides of the cut appears in both. Hover over a foot to see its arudi spelling.</p>
   <p>The resulting voweled/silent sequence is aligned against every form of the 16 meters, full and shortened, with their licensed variations (ziḥāfāt, ${ar("زحافات")}, and ʿilal, ${ar("علل")}), as an approximate match with edit costs. The alignment says which foot broke, what was expected and what arrived, and the repair prompt sends exactly that back to the model.</p>
@@ -461,8 +472,29 @@ function renderMethod(d) {
   <ul>
     <li>Words split across the two halves (tadwīr, ${ar("تدوير")}), very rare variations and ambiguous unvocalized endings are not modelled.</li>
     <li>Scansion trusts the vowel marks; the blind test and the critic exist to catch vowels bent to fit.</li>
-    <li>A 2-billion-parameter model often breaks the meter and sometimes repeats famous lines; the engine flags both, but it cannot make the wording better.</li>
+    <li>Small open models, Qareed's own included, still break the meter most of the time and sometimes repeat famous lines; the engine flags both, but it cannot make the wording better.</li>
   </ul>`;
+}
+
+function renderOwnModel(c) {
+  const D = c.data, E = c.eval, n = x => Number(x).toLocaleString("en"), pc = x => `${Math.round(x * 100)}%`;
+  const name = { base: "Untrained Qwen3-1.7B", trained: "Trained, one try", "trained + checker": "Trained, checker picks half-verses" };
+  const base = c.base.split("/").pop();
+  $("ownModel").innerHTML = `
+  <h3>Qareed's own model</h3>
+  <p>Qareed also trains a poetry model of its own: ${esc(base)}, a small open model (Apache 2.0), fine-tuned with LoRA on classical verses that pass Qareed's meter checker. The data step, the training and the evaluation are part of the code (<code>qareed train</code>, or <code>train.ps1</code> on Windows) and run on one consumer GPU.</p>
+  <ul>
+    <li><b>Data</b>: the Ashaar corpus (${n(D.poems)} poems, collected from Arabic poetry websites, for research use). Poems with a known classical meter and at least ${pc(D.threshold)} of their letters carrying vowel marks (${n(D.poems_scanned)} poems) were checked in their labelled meter, and ${n(D.verses_that_scan)} of their ${n(D.verses_scanned)} verses passed. Only runs of consecutive verses that scan and rhyme were kept, in pieces of 2 to 8 verses, with at most 4,000 pieces per meter: ${n(D.train_pieces)} pieces and ${n(D.train_verses)} verses for training, and ${n(D.test_pieces)} pieces from poems held out entirely, for testing.</li>
+    <li><b>Format</b>: each example is a short request (meter, rhyme letter, number of verses, topic) followed by the verses, one per line with the halves separated by |. Only the verses count towards the loss.</li>
+    <li><b>Training</b>: LoRA of rank ${c.rank} on every attention and feed-forward layer (about 2% of the weights), ${c.epochs} passes over the data, ${n(c.verse_tokens)} verse tokens, ${n(c.updates)} updates, ${c.hours} hours${c.gpu ? " on an " + esc(c.gpu) : ""}. Validation loss went from ${c.val_loss[0]} after ${c.first_save_minutes} minutes to ${c.val_loss[1]} at the end.</li>
+    <li><b>Serving</b>: the adapter is merged into the model and converted to an 8-bit GGUF file for llama.cpp. On the site the model writes the poem from the request; each broken verse is then rewritten half by half: ${E.k} first halves, the checker keeps the two that scan best, ${E.k / 2} second halves after each, and the best verse is kept.</li>
+  </ul>
+  <p>Evaluation: ${E.requests} requests for four-verse poems, ${E.held_out} made from the held-out poems (meter, rhyme and topic) and ${E.benchmark} written like the example in the brief. Every verse is scored by the checker in the meter and rhyme the request named. A broken unit is one syllable added, dropped or with the wrong length.</p>
+  <div class="scroll"><table><thead><tr><th></th><th>Verses that scan</th><th>Half-verses that scan</th><th>Broken units per verse</th><th>Scan and rhyme</th><th>Poems fully correct</th><th>Copied half-verses</th><th>Seconds per poem</th></tr></thead><tbody>
+  ${E.rows.map(r => `<tr><td>${esc(name[r.name] || r.name)}</td><td>${pc(r.on_meter)}</td><td>${pc(r.halves_on_meter)}</td><td>${r.broken_units_per_verse}</td><td>${pc(r.on_meter_and_rhyme)}</td><td>${r.poems_all_correct} of ${r.requests || E.requests}</td><td>${r.copied_hemistichs}</td><td>${r.seconds_per_poem}</td></tr>`).join("")}
+  </tbody></table></div>
+  <p class="note">The untrained model was asked in plain Arabic; the trained models in their training format. Seconds per poem were measured on the training GPU; this server is slower.</p>
+  <p>Training cut the broken units per verse to a third, and the checker-guided search to a sixth, so verses now miss the meter by about two syllables on average, and none copies the training data. That is still far from usable: few verses scan and no poem was fully correct, which is why Gemini is the default here. Likely reasons: the model is small, and the training verses carry only part of their vowel marks, so the model never learned to mark every syllable, which the checker needs. Next steps would be training on fully vocalized verses (vocalizing the corpus first with a diacritization model), a larger base model, and steering the model with the checker word by word while it writes.</p>`;
 }
 
 // ---------- routing and start ----------
@@ -489,7 +521,7 @@ addEventListener("hashchange", route);
     fillSelect($("optProvider"), state.providers.map(p => [p.name, needsKey(p) ? `${p.label.split(" (")[0]} (your API key)` : LABELS[p.name] || p.label]));
     if (info.provider && state.providers.some(p => p.name === info.provider)) $("optProvider").value = info.provider;
     const sel = () => state.providers.find(p => p.name === $("optProvider").value);
-    const note = () => { const p = sel(); $("availNote").textContent = !p ? "No model is set up on this server." : p.local && !p.downloaded ? `The first poem with ${p.label.split(" (")[0]} downloads ${p.download_gb} GB, which takes a few minutes. Bigger models take longer per poem.${/compact/.test(p.label) ? " Compact models are squeezed to fit 18 GB of memory, at some cost in quality; close other big apps first." : ""}` : p.api === "gemini" ? "Uses the strongest free Gemini model that still has requests left today. It thinks before it writes, so a poem can take a few minutes. All broken verses are repaired in one request, to save the daily allowance." : p.api === "fanar" ? "Fanar-Diwan is a poetry model built by the Qatar Computing Research Institute (QCRI). It writes the verses; Fanar-C-2-27B adds vowel marks when they are missing and rewrites verses that break the meter." : p.api === "anthropic" ? `${p.label.split(" (")[0]} runs on Anthropic's servers and thinks before it writes, so a poem takes a minute or two. ${needsKey(p) ? "The cost of each poem shows when it is finished." : "Each poem is billed to the server's API key; its cost shows when the poem is finished."}` : ""; };
+    const note = () => { const p = sel(); $("availNote").textContent = !p ? "No model is set up on this server." : p.api === "own" ? "Qareed's own model: Qwen3-1.7B fine-tuned on 59,715 classical verses that pass the meter checker. It writes the poem from the request, then rewrites each broken verse half by half while the checker keeps the half-verses that scan best. It is a research model: most of its verses still break the meter (see Method)." : p.local && !p.downloaded ? `The first poem with ${p.label.split(" (")[0]} downloads ${p.download_gb} GB, which takes a few minutes. Bigger models take longer per poem.${/compact/.test(p.label) ? " Compact models are squeezed to fit 18 GB of memory, at some cost in quality; close other big apps first." : ""}` : p.api === "gemini" ? "Uses the strongest free Gemini model that still has requests left today. It thinks before it writes, so a poem can take a few minutes. All broken verses are repaired in one request, to save the daily allowance." : p.api === "fanar" ? "Fanar-Diwan is a poetry model built by the Qatar Computing Research Institute (QCRI). It writes the verses; Fanar-C-2-27B adds vowel marks when they are missing and rewrites verses that break the meter." : p.api === "anthropic" ? `${p.label.split(" (")[0]} runs on Anthropic's servers and thinks before it writes, so a poem takes a minute or two. ${needsKey(p) ? "The cost of each poem shows when it is finished." : "Each poem is billed to the server's API key; its cost shows when the poem is finished."}` : ""; };
     $("optProvider").addEventListener("change", note);
     note();
     $("goBtn").disabled = !state.providers.length;
@@ -508,5 +540,7 @@ addEventListener("hashchange", route);
     $("availNote").textContent = e.message;
     $("sheet").innerHTML = `<div class="empty err">${esc(e.message)}</div>`;
   }
-  fetch("static/method_data.json").then(r => r.json()).then(renderMethod).catch(() => { $("methodBody").innerHTML = "<p>The results file could not be loaded.</p>"; });
+  fetch("static/method_data.json").then(r => r.json()).then(renderMethod)
+    .then(() => fetch("static/model_card.json")).then(r => r.ok ? r.json() : null).then(c => c && renderOwnModel(c))
+    .catch(() => { if (!$("methodBody").innerHTML) $("methodBody").innerHTML = "<p>The results file could not be loaded.</p>"; });
 })();

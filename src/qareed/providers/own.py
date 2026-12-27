@@ -7,6 +7,8 @@ instructions.
 """
 from __future__ import annotations
 
+import os
+import re
 from pathlib import Path
 
 import httpx
@@ -21,7 +23,7 @@ from .llamacpp import LlamaCpp
 class OwnModel(LlamaCpp):
     thinking = None
     instructions = False          # no blind test, critic or vowel step
-    k = 8                         # candidates per verse when one breaks the meter
+    k = int(os.environ.get("QAREED_OWN_K", "8"))   # first halves tried per broken verse (QAREED_OWN_K)
     slots = 4                     # candidates are written four at a time
 
     def __init__(self, path: Path | None = None):
@@ -33,10 +35,11 @@ class OwnModel(LlamaCpp):
                                            memory_gb=4, small=True))
         self.name = "own"
         self.model_path = path
-        self.label = f"Qareed's own model ({path.stem})"
+        m = re.search(r"qwen[\d.]*-[\d.]+b", path.stem, re.I)
+        self.label = f"Qareed's own model ({m[0].replace('qwen', 'Qwen').replace('b', 'B')} fine-tuned)" if m else f"Qareed's own model ({path.stem})"
 
     def describe(self) -> str:
-        return self.label.replace("Local: ", "Qareed's own model: ").replace("  ", " ")
+        return self.label
 
     def complete(self, text: str, n_predict: int, temperature: float, stop: list[str]) -> str:
         self.prepare()

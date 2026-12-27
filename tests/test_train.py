@@ -235,3 +235,41 @@ def test_optional_gpu_kernels_are_off():
             "assert not getattr(h, '_kernels_enabled', lambda: False)()\n")
     env = {k: v for k, v in os.environ.items() if k != "USE_HUB_KERNELS"}
     subprocess.run([sys.executable, "-c", code], env={**env, "PYTHONPATH": "src"}, check=True)
+
+
+def test_the_server_menu(monkeypatch, tmp_path):
+    from qareed import providers
+    f = tmp_path / "qareed-qwen3-1.7b-main-q8_0.gguf"
+    f.write_bytes(b"GGUF")
+    monkeypatch.setenv("QAREED_OWN_DIR", str(tmp_path))
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaTEST12345")
+    monkeypatch.setenv("QAREED_MENU", "gemini,own,claude,fanar")
+    names = [a["name"] for a in providers.available()]
+    assert names[:2] == ["gemini", "own"] and "fanar" in names and any(n.startswith("claude") for n in names)
+    assert not any(n.startswith("qwen") or n == "local" for n in names)
+    own = next(a for a in providers.available() if a["name"] == "own")
+    assert own["label"] == "Qareed's own model (Qwen3-1.7B fine-tuned)" and own["api"] == "own"
+    monkeypatch.delenv("QAREED_MENU")
+    assert any(a["name"].startswith("qwen") for a in providers.available())
+
+
+def test_the_model_card_has_what_the_page_shows(tmp_path):
+    import json as j
+    from qareed.train.card import build
+    shown = j.loads(open("src/qareed/server/static/model_card.json", encoding="utf-8").read())
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "stats.json").write_text(j.dumps({"poems": 9, "min_density": 0.6, "poems_scanned": 3, "verses_scanned": 9,
+        "verses_that_scan": 6, "train_examples": 2, "train_verses": 5, "pieces": {"test": 1}, "per_meter": {}}))
+    r = tmp_path / "runs" / "main"
+    r.mkdir(parents=True)
+    (r / "summary.json").write_text(j.dumps({"base": "Qwen/Qwen3-1.7B", "updates": 3, "hours": 0.1, "verse_tokens": 99}))
+    (r / "settings.json").write_text(j.dumps({"rank": 32, "alpha": 64, "epochs": 2.0}))
+    (r / "metrics.jsonl").write_text('{"update": 1, "loss": 2}\n{"update": 2, "val_loss": 1.9, "minutes": 20}\n{"update": 3, "val_loss": 1.5, "minutes": 40}\n')
+    (tmp_path / "eval" / "x").mkdir(parents=True)
+    row = {"source": "test poem"}
+    (tmp_path / "eval" / "x" / "results.json").write_text(j.dumps({"k": 8, "summary": {"base": shown["eval"]["rows"][0]},
+                                                                   "rows": {"base": [row, {"source": "benchmark"}]}}))
+    c = build(tmp_path)
+    assert c["val_loss"] == [1.9, 1.5] and c["eval"]["held_out"] == 1 and c["eval"]["benchmark"] == 1
+    assert set(shown) - {"gpu"} <= set(c) and set(shown["data"]) <= set(c["data"])
+    assert set(shown["eval"]["rows"][0]) <= set(c["eval"]["rows"][0])

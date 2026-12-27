@@ -43,10 +43,11 @@ def work_dir() -> Path:
 
 
 def latest_model() -> Path | None:
-    """The newest exported model: QAREED_OWN_MODEL if set, else the newest .gguf in training/models."""
+    """The newest exported model: QAREED_OWN_MODEL if set, else the newest .gguf in QAREED_OWN_DIR or training/models."""
     if os.environ.get("QAREED_OWN_MODEL"):
         p = Path(os.environ["QAREED_OWN_MODEL"]).expanduser()
         return p if p.exists() else None
-    folder = Path(os.environ.get("QAREED_TRAIN_DIR", Path.cwd() / "training")).expanduser() / "models"
+    folder = (Path(os.environ["QAREED_OWN_DIR"]) if os.environ.get("QAREED_OWN_DIR")
+              else Path(os.environ.get("QAREED_TRAIN_DIR", Path.cwd() / "training")).expanduser() / "models")
     files = [f for f in folder.glob("*.gguf") if not re.search(r"base", f.name)] if folder.exists() else []
     return max(files, key=lambda f: f.stat().st_mtime) if files else None

@@ -1,27 +1,15 @@
 #!/usr/bin/env bash
 # Put Qareed on the web from a fresh Ubuntu server. Run from the repository root:  sudo ./deploy/setup.sh
-# Asks for the domain, then builds and starts everything. The site runs on Qwen3.5-9B, an open model.
-# Made for 8 CPUs, 16 GB of memory or more, and a 50 GB disk (Google Cloud: e2-standard-8).
-# To also offer Claude, run it as  sudo ANTHROPIC_API_KEY=sk-ant-... ./deploy/setup.sh
+# Asks for the domain and a Gemini API key, then builds and starts everything.
+# The default model is Google Gemini (free tier); Qareed's own model runs on the server if its .gguf file is in
+# deploy/models. Claude and Fanar run on each visitor's own key. 2 CPUs and 8 GB of memory are enough
+# (Google Cloud: e2-standard-2); the own model writes faster with 4 CPUs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 if ! command -v docker >/dev/null 2>&1; then
   echo "Installing Docker..."
   curl -fsSL https://get.docker.com | sh
-fi
-
-MEM_GB=$(( ($(free -m | awk '/^Mem:/{print $2}') + 512) / 1024 ))
-CPUS=$(nproc)
-FREE_GB=$(df -BG --output=avail / | tail -1 | tr -dc 0-9)
-if [ "$MEM_GB" -lt 12 ]; then
-  echo "Warning: this server has about $MEM_GB GB of memory. Qwen3.5-9B needs 12 GB, so the site will use a smaller, much weaker model."
-fi
-if [ "$CPUS" -lt 8 ]; then
-  echo "Warning: this server has $CPUS CPUs. Qwen3.5-9B will be very slow; 8 are recommended."
-fi
-if [ "$FREE_GB" -lt 12 ]; then
-  echo "Warning: only $FREE_GB GB of disk is free. The image and Qwen3.5-9B need about 10 GB."
 fi
 
 # a little swap so the image build fits comfortably on a small machine
@@ -31,23 +19,30 @@ if [ ! -f /swapfile ] && [ "$(free -m | awk '/^Mem:/{print $2}')" -lt 6000 ]; th
 fi
 
 ENV=deploy/.env
+mkdir -p deploy/models
 if [ ! -f "$ENV" ]; then
   read -rp "Domain for the site (e.g. poetry.ivad.im): " DOMAIN
-  KEY="${ANTHROPIC_API_KEY:-}"
+  echo "A Gemini API key from https://aistudio.google.com/apikey, in a project with no billing account,"
+  read -rsp "so that it can never be charged (input hidden): " GEMINI; echo
   CODE=$(openssl rand -hex 4)
   cat > "$ENV" <<CONF
 DOMAIN=$DOMAIN
-ANTHROPIC_API_KEY=$KEY
+GEMINI_API_KEY=$GEMINI
+QAREED_PROVIDER=gemini
+QAREED_MENU=gemini,own,claude,fanar
+QAREED_PRELOAD=own
+QAREED_OWN_DIR=/models
 QAREED_ACCESS_CODE=$CODE
 QAREED_MAX_PER_HOUR=60
 CONF
   chmod 600 "$ENV"
 fi
 set -a; . "$ENV"; set +a
+ls deploy/models/*.gguf >/dev/null 2>&1 || echo "No model file in deploy/models: Qareed's own model won't be in the menu until one is copied there."
 
 docker compose -f deploy/docker-compose.yml up -d --build
 echo
-echo "Starting. The Qwen model (5.7 GB) downloads during the first few minutes; the site answers once it has loaded."
+echo "Starting. The site answers in a minute or two."
 echo "Send this link; the access code is in it:"
 echo
 echo "    https://$DOMAIN/?code=$QAREED_ACCESS_CODE"

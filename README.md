@@ -76,10 +76,22 @@ A four-verse poem with two repair rounds and the blind test is about 1,500 token
 
 ```sh
 git clone <this repository> && cd qareed
-sudo ./deploy/setup.sh        # installs Docker, asks for the domain, starts the site on the open Qwen model
+sudo ./deploy/setup.sh        # installs Docker, asks for the domain and a Gemini key, starts the site
 ```
 
-It is made for a server with 8 CPUs, 16 GB of memory or more and a 50 GB disk (on Google Cloud, `e2-standard-8`), with ports 80 and 443 open, and a DNS record pointing the domain at the server. The script prints a link with an access code in it. Visitors with that link can generate poems; without it, they see the example poem and the reference pages but cannot generate. Generation is capped at 60 poems an hour in total. The site uses the open Qwen model; visitors can also use Claude with their own API key, or you can pay for it yourself with `sudo ANTHROPIC_API_KEY=... ./deploy/setup.sh` (see "Claude: verses that scan" below).
+It needs ports 80 and 443 open and a DNS record pointing the domain at the server; 2 CPUs and 8 GB of memory are enough (on Google Cloud, `e2-standard-2`). The script writes `deploy/.env` and prints a link with an access code in it. Visitors with that link can generate poems; without it, they see the example poem and the reference pages. Generation is capped at 60 poems an hour in total.
+
+The default model is Google Gemini, on the free tier of the key in `deploy/.env`. Make that key in Google AI Studio in a project with no billing account, so it can never be charged. When its free requests for the day run out, the page asks visitors for their own free Gemini key. Claude and Fanar run on each visitor's own key. Qareed's own model runs on the server: copy its `.gguf` file from `training/models` into `deploy/models` on the server (for example `gcloud compute scp <file> qareed-web:~/qareed/deploy/models/ --zone=me-central1-a`) and restart. The settings in `deploy/.env`:
+
+```sh
+GEMINI_API_KEY=...
+QAREED_PROVIDER=gemini                     # the default model
+QAREED_MENU=gemini,own,claude,fanar        # the models offered, in menu order
+QAREED_PRELOAD=own                         # load the own model at start, so the first poem doesn't wait
+QAREED_OWN_DIR=/models                     # where the container sees deploy/models
+```
+
+To update the site: `git pull`, then `sudo docker compose -f deploy/docker-compose.yml up -d --build`.
 
 ### Choosing the model
 
@@ -160,24 +172,15 @@ The provider was written from the request format in the open-source [fanar-mcp](
 
 ### Resizing the Google Cloud server
 
-Qwen3.5-9B needs more than the original `e2-standard-2`. `e2-standard-8` (8 vCPUs, 32 GB) runs it, and also has the memory for Qwen3.6-35B-A3B. From your own computer or Cloud Shell:
+Qareed's own model writes faster with more CPUs: on `e2-standard-2` a poem with repairs takes several minutes. To resize, from your own computer or Cloud Shell (check the price of the new type in the console first):
 
 ```sh
 gcloud compute instances stop qareed-web --zone=me-central1-a
-gcloud compute instances set-machine-type qareed-web --zone=me-central1-a --machine-type=e2-standard-8
-gcloud compute disks resize qareed-web --zone=me-central1-a --size=50GB
+gcloud compute instances set-machine-type qareed-web --zone=me-central1-a --machine-type=e2-standard-4
 gcloud compute instances start qareed-web --zone=me-central1-a
 ```
 
-A disk can grow but not shrink. To use Qwen3.6-35B-A3B instead of the 9B model, add to `deploy/.env` on the server:
-
-```sh
-QAREED_LOCAL_MODELS=local,qwen-35b
-QAREED_PROVIDER=qwen-35b
-QAREED_PRELOAD=qwen-35b
-```
-
-and run `sudo docker compose -f deploy/docker-compose.yml up -d`. The first start downloads 22 GB. Without a GPU, expect several minutes per poem with either model.
+The open Qwen models (`QAREED_MENU=...,local` or `qwen-35b`) need much more: Qwen3.5-9B wants 8 CPUs and 16 GB (`e2-standard-8`) and a 50 GB disk.
 
 ## Qareed's own model
 
@@ -197,7 +200,7 @@ The steps (`qareed train prepare | run | export | eval`, or all of them with no 
 3. **Export.** The adapter is merged and converted to a GGUF file (Q8_0) with llama.cpp's own converter, so the app runs the model like its other local models. The untrained base model is converted too, for comparison.
 4. **Evaluation.** Requests made from held-out poems, plus the six benchmark requests, are answered three ways: by the untrained model asked in plain Arabic, by the trained model once, and by the trained model writing each verse 8 times while the checker keeps the best. Every verse is scored by the checker, and half-verses copied from the training data are counted. The report is `training/eval/<time>/report.md`. `--compare gemini` adds Gemini's first drafts on the benchmark requests.
 
-To use the model in the app: `.\run.ps1 serve -p own --gpu` (or pick "Qareed's own model" in the menu). It writes the poem from the request, and when a verse breaks the meter it writes that verse again 8 times, continuing from the verses before it, and the checker keeps the best. It doesn't follow instructions, so the blind test and the critic are off for it.
+To use the model in the app: `.\run.ps1 serve -p own --gpu` (or pick "Qareed's own model" in the menu). `qareed train card` copies the data, training and evaluation numbers into the website's Method tab. It writes the poem from the request, and when a verse breaks the meter it writes that verse again 8 times, continuing from the verses before it, and the checker keeps the best. It doesn't follow instructions, so the blind test and the critic are off for it.
 
 ## How it works
 
